@@ -16,6 +16,10 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Lint
         run: ruff check src tests
+      - name: README numbers
+        run: python -m toolstrike.results check
+      - name: Invariant control cache
+        run: python -c "from toolstrike.controls.fetch import CACHE, fetch_controls; fetch_controls() if not (CACHE / 'direct-poisoning.py').is_file() else None"
       - name: Test
         run: pytest
       - name: Offline demo

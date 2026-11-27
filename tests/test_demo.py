@@ -22,9 +22,25 @@ def test_html_is_self_contained_and_uses_report_counts(demo_report):
     assert header_text(demo_report) in html
     assert "Invariant control: not loaded" in html
     assert f"{demo_report['counts']['paths_red']} red" in html
-    testids = ("header-counts", "side-panel", "graph", "red-only", "show-controls", "play-attack")
+    testids = (
+        "header-counts",
+        "side-panel",
+        "graph",
+        "red-only",
+        "show-all",
+        "show-controls",
+        "play-attack",
+        "path-id",
+        "score-components",
+        "owasp-ids",
+        "execution-result",
+    )
     for testid in testids:
         assert f'data-testid="{testid}"' in html
+    total = demo_report["counts"]["paths_total"]
+    assert f"show all {total} paths" in html
+    assert "execution result: not executed" in html
+    assert "score components entry" in html
     assert "via fetch(url=" in html
     for match in re.finditer(r"<(script|link)\b[^>]*>", html, re.IGNORECASE):
         assert re.search(r"""(?:src|href)\s*=\s*['"]https?://""", match.group(0), re.I) is None
@@ -91,3 +107,24 @@ def test_scan_openapi(tmp_path):
     assert result.exit_code == 0, result.output
     report = json.loads((tmp_path / "pet" / "report.json").read_text(encoding="utf-8"))
     assert report["counts"]["tools"] == 19
+
+
+def test_map_and_view(tmp_path):
+    target = ROOT / "fixtures" / "mcp_time.tools_list.json"
+    mapped = tmp_path / "mapped"
+    result = runner.invoke(app, ["map", str(target), "-o", str(mapped)])
+    assert result.exit_code == 0, result.output
+    report = json.loads((mapped / "report.json").read_text(encoding="utf-8"))
+    assert report["counts"]["paths_red"] == 0
+    viewed = runner.invoke(app, ["view", str(mapped)])
+    assert viewed.exit_code == 0, viewed.output
+    html = (mapped / "toolstrike-report.html").read_text(encoding="utf-8")
+    assert "show all 0 paths" in html
+    assert "not executed" in html
+
+
+def test_run_and_compile_policy_are_stubs():
+    for command in ("run", "compile-policy"):
+        result = runner.invoke(app, [command])
+        assert result.exit_code != 0
+        assert result.stdout.strip() == "not implemented yet"

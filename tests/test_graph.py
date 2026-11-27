@@ -24,16 +24,21 @@ PINNED_COUNTS = {
 
 
 def test_readme_quotes_the_measured_official_counts():
+    from toolstrike.results import check
+
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     counts = demo_report_counts()
-    assert f"{counts['paths_total']} paths" in text
+    check(ROOT)
+    assert str(counts["paths_total"]) in text
     assert str(counts["paths_red"]) in text
     assert str(counts["paths_amber"]) in text
     assert str(counts["paths_grey"]) in text
     assert "≥ 0.6" in text or "≥0.6" in text
-    assert "beta" in text.lower()
-    assert "Snyk" in text
+    assert "OWASP MCP Top 10 (beta)" in text
+    assert "Snyk Agent Scan (formerly Invariant mcp-scan)" in text
     assert "confirmed" in text
+    assert "TBD" in text
+    assert "SYNTHETIC - not a result" in text
 
 
 def demo_report_counts():

@@ -62,11 +62,11 @@
 <header>
   <h1>ToolStrike</h1>
   <p id="header-counts" data-testid="header-counts">{{ header }}</p>
-  <p class="sub" data-testid="mcp03-flags">MCP03 flags on trusted tools: {{ mcp03 }}. OWASP Agentic Top 10 (2026) is final (published 9 Dec 2025). OWASP MCP Top 10 labels are beta (v0.1, MCP01:2025-style IDs).</p>
+  <p class="sub" data-testid="mcp03-flags">MCP03 flags on trusted tools: {{ mcp03 }}. OWASP Top 10 for Agentic Applications 2026 is final (published 9 Dec 2025). OWASP MCP Top 10 (beta).</p>
   <div class="legend" id="legend" data-testid="legend"></div>
   <div class="controls">
     <button type="button" data-testid="red-only" aria-pressed="false">Red only</button>
-    <button type="button" data-testid="show-all" aria-pressed="false">Show all paths</button>
+    <button type="button" data-testid="show-all" aria-pressed="false">show all {{ paths_total }} paths</button>
     <button type="button" data-testid="show-controls" aria-pressed="true">Show controls</button>
     <button type="button" data-testid="play-attack">Play attack</button>
     <span id="invariant-slot"></span>
@@ -257,6 +257,17 @@
       .replace(/"/g, "&quot;");
   }
 
+  function owaspIds(path) {
+    return (path.labels || []).map(function (label) { return label.id + " " + label.name; }).join("; ");
+  }
+
+  function scoreComponents(path) {
+    var parts = path.score_components || {};
+    var middle = parts.middle_edge_weights || [];
+    return "<p data-testid=\"score-components\">score components entry " + esc(parts.entry)
+      + ", middle " + esc(middle.join(" × ")) + ", sink impact " + esc(parts.sink_impact) + "</p>";
+  }
+
   function badges(labels) {
     var html = "<div class='badges'>";
     (labels || []).forEach(function (label) {
@@ -268,8 +279,12 @@
   function pathHtml(path, withList) {
     var html = "<p class='kicker'>Path</p>";
     html += "<p class='path-title' data-testid='top-path'>" + esc(path.display) + "</p>";
+    html += "<p data-testid=\"path-id\">path id " + esc(path.path_id || path.id) + "</p>";
     html += "<p class='meta'><span class='risk risk-" + esc(path.risk) + "'>" + esc(path.risk) + "</span> score "
       + esc(path.score) + " · " + esc(path.kind) + "</p>";
+    html += scoreComponents(path);
+    html += "<p data-testid=\"owasp-ids\">OWASP " + esc(owaspIds(path)) + "</p>";
+    html += "<p data-testid=\"execution-result\">execution result: not executed</p>";
     html += badges(path.labels);
     html += "<ol class='hops'>";
     path.hops.forEach(function (hop) {
