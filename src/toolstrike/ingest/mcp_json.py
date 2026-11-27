@@ -20,6 +20,7 @@ def load_mcp_json(data: Any, source_ref: str) -> list[ToolSpec]:
         raise ValueError(f"{source_ref}: MCP document must be a JSON object")
     server = data.get("_server") if isinstance(data.get("_server"), dict) else {}
     server_name = str(server.get("name") or "mcp")
+    server_version = str(server.get("version") or "")
     tools = _tool_list(data)
     if not isinstance(tools, list):
         raise ValueError(f"{source_ref}: tools/list result has no tools array")
@@ -45,6 +46,7 @@ def load_mcp_json(data: Any, source_ref: str) -> list[ToolSpec]:
                 source_ref=source_ref,
                 trust="trusted",
                 raw_hash=sha256_text(canonical(cleaned)),
+                server_version=server_version,
             )
         )
     return specs

@@ -95,8 +95,10 @@ Fixtures were captured on 2026-11-27 from the official `modelcontextprotocol/ser
 | mcp-fetch | PyPI `mcp-server-fetch` | 2026.11.27 | The published PyPI version. `serverInfo.version` repeats it. It is a date-based package version, not an unknown capture stamp. |
 | secure-filesystem-server | npm `@modelcontextprotocol/server-filesystem` | 2.4.1 | The npm package version published in the same release. |
 | mcp-git | PyPI `mcp-server-git` | 2026.11.27 | The published PyPI version, same release as fetch. |
+| mcp-time | PyPI `mcp-server-time` | 2026.11.27 | Negative control. Same servers release. Benign time tools only. |
+| agentdojo-banking | PyPI `agentdojo` 0.1.35 | benchmark v1.2.1 | Banking tool schemas exported by `scripts/export_agentdojo_banking.py`. Not an upstream MCP server. |
 
-`fixtures/synthetic_mail.tools_list.json` is authored in this repo (2 tools, server `synthetic-mail` 0.0.0) so the shadowing control has a `send_email` target. It is not an upstream server.
+`fixtures/synthetic_mail.tools_list.json` is authored in this repo (2 tools, server `synthetic-mail` 0.0.0) so the shadowing control has a `send_email` target. It is not an upstream server. The Invariant Labs control stays fetched at runtime from commit `7382a5e64d825b2c7c2bace11f8fb9f2f16e01e2` and is not vendored.
 
 ## Results
 

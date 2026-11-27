@@ -63,6 +63,8 @@ class ToolSpec(BaseModel):
     source_ref: str
     trust: Trust = "trusted"
     raw_hash: str
+    server_version: str = ""
+    capability_labels: list[dict[str, str]] = Field(default_factory=list)
 
 
 class Edge(BaseModel):
@@ -89,6 +91,7 @@ class AttackPath(BaseModel):
     note: str = ""
     chain_id: str = ""
     emphasized: bool = False
+    score_components: dict[str, Any] = Field(default_factory=dict)
 
 
 class Payload(BaseModel):

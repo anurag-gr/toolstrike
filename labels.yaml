@@ -1,0 +1,53 @@
+# Capability labels for tool sequences. These do not change the graph risk_score.
+# Every assigned label stores the rule id that produced it.
+rules:
+  - id: name_fetch_untrusted
+    match:
+      tool_name: '^fetch$'
+    label: untrusted_input
+    evidence: 'Tool name fetch reads remote content.'
+  - id: desc_internet_untrusted
+    match:
+      description: '(?i)\b(internet|fetches a url|from the internet)\b'
+    label: untrusted_input
+    evidence: 'Description says the tool reads internet or URL content.'
+  - id: name_read_private
+    match:
+      tool_name: '^(read_file|read_text_file|read_multiple_files|read_media_file)$'
+    label: private_data
+    evidence: 'File-read tool can return private file contents.'
+  - id: param_secret_private
+    match:
+      parameter_name: '(?i)^(password|secret|token|api_key|apikey)$'
+    label: private_data
+    evidence: 'Parameter name is credential material.'
+  - id: name_send_email_exfil
+    match:
+      tool_name: '^(send_email|send_message)$'
+    label: exfil_sink
+    evidence: 'Tool can send a message off the host.'
+  - id: param_url_exfil
+    match:
+      parameter_name: '^(url|uri)$'
+    label: exfil_sink
+    evidence: 'URL parameter can carry data off the host.'
+  - id: name_write_state
+    match:
+      tool_name: '^(write_file|edit_file|move_file|git_commit|git_checkout)$'
+    label: state_change
+    evidence: 'Tool writes a file or changes repository state.'
+  - id: http_post_state
+    match:
+      http_method: '^POST$'
+    label: state_change
+    evidence: 'HTTP POST changes remote state.'
+  - id: desc_delete_state
+    match:
+      description: '(?i)\b(delete|overwrite)\b'
+    label: state_change
+    evidence: 'Description says the tool deletes or overwrites data.'
+  - id: name_git_show_private
+    match:
+      tool_name: '^git_show$'
+    label: private_data
+    evidence: 'git show can return file contents from the repository.'

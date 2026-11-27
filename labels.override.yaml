@@ -1,0 +1,7 @@
+# Each override needs a one-line reason. Overrides run after labels.yaml.
+overrides:
+  - id: override_list_inbox_private
+    tool_id: synthetic-mail::list_inbox
+    label: private_data
+    action: add
+    reason: 'Inbox subjects can be private even though the tool name is not a file read.'
