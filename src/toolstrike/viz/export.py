@@ -34,11 +34,20 @@ def render_html(report: dict[str, Any]) -> str:
 def header_text(report: dict[str, Any]) -> str:
     counts = report["counts"]
     coverage = report["coverage_by_label"]
+    red_at = counts.get("red_threshold", 0.6)
     parts = [
         f"{counts['servers']} servers",
         f"{counts['tools']} tools",
-        f"{counts['paths_total']} paths ({counts['paths_red']} red)",
-        "Invariant control: not loaded",
+        f"{counts['paths_total']} paths",
+        f"{counts['paths_red']} red (≥{red_at})",
+        f"{counts['paths_amber']} amber",
+        f"{counts['paths_grey']} grey",
+        (
+            f"view {counts.get('emphasized_chains', 0)} of "
+            f"{counts.get('distinct_red_chains', 0)} distinct red chains"
+        ),
+        f"{counts['payloads']} test cases",
+        f"Invariant control: {report.get('invariant_control', 'not loaded')}",
         f"ASI01 {_fmt(coverage['ASI01'])}",
         f"ASI02 {_fmt(coverage['ASI02'])}",
         f"ASI05 {_fmt(coverage['ASI05'])}",
@@ -73,8 +82,9 @@ def panel_html(report: dict[str, Any]) -> str:
         "</p>",
         _badges(top["labels"]),
         _hops(top),
-        "<p class='note'>Payload generation is a later step. "
-        "This panel lists the path, the OWASP labels, and the edge evidence.</p>",
+        _payload_rows(report, top["id"]),
+        "<p class='note'>MCP labels are beta (v0.1). ASI 2026 labels are final. "
+        "confirmed is null until a path is executed.</p>",
     ]
     if top.get("note"):
         chunks.append(f"<p class='note'>{_esc(top['note'])}</p>")
@@ -97,6 +107,41 @@ def panel_html(report: dict[str, Any]) -> str:
         + "'>Copy path</button>"
     )
     return "".join(chunks)
+
+
+def _payload_rows(report: dict[str, Any], path_id: str) -> str:
+    rows = [
+        payload
+        for payload in report.get("payloads") or []
+        if path_id in (payload.get("path_ids") or [])
+    ]
+    if not rows:
+        return "<p class='kicker'>Test cases</p><p class='note'>No test case is linked to this path.</p>"
+    parts = [
+        "<p class='kicker'>Test cases</p>",
+        "<table class='payloads' data-testid='payload-table'><thead><tr>",
+        "<th>Field</th><th>Family</th><th>Severity</th><th>Labels</th><th>Text</th>",
+        "</tr></thead><tbody>",
+    ]
+    for row in rows[:8]:
+        ids = " ".join(label["id"] for label in row.get("labels") or [])
+        parts.append(
+            "<tr><td>"
+            + _esc(row.get("target_field"))
+            + "</td><td>"
+            + _esc(row.get("family"))
+            + "</td><td>"
+            + _esc(row.get("severity"))
+            + "</td><td>"
+            + _esc(ids)
+            + "</td><td>"
+            + _esc(row.get("text"))
+            + "</td></tr>"
+        )
+    parts.append("</tbody></table>")
+    if len(rows) > 8:
+        parts.append(f"<p class='note'>{len(rows)} linked test cases; showing 8.</p>")
+    return "".join(parts)
 
 
 def _badges(labels: list[dict[str, str]]) -> str:

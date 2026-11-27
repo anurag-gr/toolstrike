@@ -11,6 +11,7 @@ from typing import Any
 import typer
 
 from toolstrike.analyze import analyze_files
+from toolstrike.controls.fetch import fetch_controls, load_cached_controls
 from toolstrike.graph.score import quantize
 from toolstrike.ids import dumps
 from toolstrike.repo import (
@@ -21,9 +22,15 @@ from toolstrike.repo import (
     git_sha,
     source_ref_for,
 )
+from toolstrike.report_dist import write_distribution
 from toolstrike.viz.export import render_html
 
+report_app = typer.Typer(add_completion=False, help="Reports generated from report.json.")
+controls_app = typer.Typer(add_completion=False, help="Invariant control cache. Content stays outside the repo.")
+
 app = typer.Typer(add_completion=False, no_args_is_help=True)
+app.add_typer(report_app, name="report")
+app.add_typer(controls_app, name="controls")
 
 
 @app.callback()
@@ -36,15 +43,27 @@ def demo(
     no_controls: bool = typer.Option(
         False,
         "--no-controls",
-        help="Skip the Invariant control hint and use the official fixtures only.",
+        help="Do not load the cached Invariant control.",
     ),
     open_browser: bool = typer.Option(False, "--open", help="Open the HTML report in a browser."),
+    llm: str = typer.Option("none", "--llm", help="Only 'none' works; it replays cache/llm if present."),
     out: Path = typer.Option(Path("out"), "-o", "--out", help="Directory for the report files."),
 ) -> None:
-    """Ingest the week-1 MCP fixtures and write the interactive graph."""
+    """Ingest the demo fixtures and write the interactive graph."""
+    _require_offline_llm(llm)
     root = find_repo_root()
     items = _existing(root, DEMO_FIXTURES)
-    _write(items, out, hint=not no_controls, root=root)
+    extra, control_hashes, hint = _controls(no_controls)
+    cache = root / "cache" / "llm"
+    _write(
+        items,
+        out,
+        hint=hint,
+        root=root,
+        extra_tools=extra,
+        fixture_hashes=control_hashes,
+        cache_dir=cache,
+    )
     if open_browser:
         html_path = (out / "toolstrike-report.html").resolve()
         webbrowser.open(html_path.as_uri())
@@ -63,7 +82,7 @@ def scan(
         if path is None:
             raise typer.BadParameter(f"not a file: {raw}")
         items.append((path, source_ref_for(path, root)))
-    _write(items, out, hint=False, root=root)
+    _write(items, out, hint=False, root=root, extra_tools=[], fixture_hashes={}, cache_dir=None)
 
 
 def _existing(root: Path, relative: tuple[str, ...]) -> list[tuple[Path, str]]:
@@ -83,37 +102,127 @@ def _root_or_cwd() -> Path:
         return Path.cwd()
 
 
-def _write(items: list[tuple[Path, str]], out: Path, *, hint: bool, root: Path) -> dict[str, Any]:
+def _write(
+    items: list[tuple[Path, str]],
+    out: Path,
+    *,
+    hint: bool,
+    root: Path,
+    extra_tools: list | None = None,
+    fixture_hashes: dict[str, str] | None = None,
+    cache_dir: Path | None = None,
+) -> dict[str, Any]:
     started = time.perf_counter()
     try:
-        report = analyze_files(items)
-    except ValueError as exc:
+        report = analyze_files(
+            items,
+            extra_tools=extra_tools,
+            fixture_hashes=fixture_hashes,
+            cache_dir=cache_dir,
+        )
+    except (ValueError, RuntimeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     elapsed = quantize(time.perf_counter() - started)
     out.mkdir(parents=True, exist_ok=True)
-    report_path = out / "report.json"
-    html_path = out / "toolstrike-report.html"
-    manifest_path = out / "manifest.json"
-    report_path.write_text(dumps(report), encoding="utf-8")
-    html_path.write_text(render_html(report), encoding="utf-8")
+    (out / "report.json").write_text(dumps(report), encoding="utf-8")
+    (out / "toolstrike-report.html").write_text(render_html(report), encoding="utf-8")
+    (out / "paths.jsonl").write_text(_jsonl(report["paths"], _path_export), encoding="utf-8")
+    (out / "payloads.jsonl").write_text(
+        _jsonl(report["payloads"], lambda row: {"schema": "toolstrike.payload.v1", **row}),
+        encoding="utf-8",
+    )
     manifest = {
         "argv": list(sys.argv),
-        "controls": {},
+        "controls": dict(fixture_hashes or {}),
         "counts": report["counts"],
         "elapsed_s": elapsed,
         "fixtures": {ref: file_sha256(path) for path, ref in items},
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "invariant_control": "not loaded",
+        "invariant_control": report["invariant_control"],
         "llm": "none",
         "toolstrike_sha": git_sha(root),
     }
-    manifest_path.write_text(dumps(manifest), encoding="utf-8")
+    (out / "manifest.json").write_text(dumps(manifest), encoding="utf-8")
     if hint:
         typer.echo(CONTROLS_HINT)
     counts = report["counts"]
     typer.echo(
         "tools={tools} paths={paths_total} red={paths_red} "
-        "amber={paths_amber} grey={paths_grey}".format(**counts)
+        "amber={paths_amber} grey={paths_grey} "
+        "chains={distinct_red_chains} emphasized={emphasized_chains} "
+        "payloads={payloads} controls={controls_flagged}/{controls_total}".format(**counts)
     )
     return report
+
+
+def _controls(no_controls: bool) -> tuple[list, dict[str, str], bool]:
+    if no_controls:
+        return [], {}, False
+    try:
+        tools, hashes = load_cached_controls()
+    except RuntimeError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    if not tools:
+        return [], {}, True
+    return tools, hashes, False
+
+
+def _require_offline_llm(llm: str) -> None:
+    if llm != "none":
+        typer.secho("only --llm none is available; this build does not call a model", err=True)
+        raise typer.Exit(code=2)
+
+
+def _path_export(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema": "toolstrike.path.v1",
+        "path_id": row["path_id"],
+        "nodes": row["nodes"],
+        "edges": row["edges"],
+        "risk_score": row["risk_score"],
+        "labels": row["labels"],
+        "confirmed": row["confirmed"],
+        "risk": row["risk"],
+        "kind": row["kind"],
+    }
+
+
+def _jsonl(rows: list[dict[str, Any]], convert) -> str:
+    lines = [json_dumps(convert(row)) for row in rows]
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def json_dumps(row: dict[str, Any]) -> str:
+    import json
+
+    return json.dumps(row, sort_keys=True, ensure_ascii=False)
+
+
+@controls_app.command("fetch")
+def controls_fetch() -> None:
+    """Download the pinned Invariant files into the user cache and check sha256."""
+    try:
+        written = fetch_controls()
+    except RuntimeError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"cached {len(written)} control files")
+
+
+@report_app.command("distribution")
+def distribution(
+    report: Path = typer.Argument(..., help="report.json produced by demo or scan."),
+    out: Path = typer.Option(
+        Path("docs/risk-distribution.svg"),
+        "-o",
+        "--out",
+        help="SVG histogram path.",
+    ),
+) -> None:
+    """Write a risk-score histogram from a report. Does not rescore paths."""
+    if not report.is_file():
+        raise typer.BadParameter(f"not a file: {report}")
+    summary = write_distribution(report, out)
+    typer.echo(f"wrote {out} ({summary['paths']} paths)")

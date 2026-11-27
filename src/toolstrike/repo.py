@@ -10,6 +10,7 @@ DEMO_FIXTURES = (
     "fixtures/mcp_fetch.tools_list.json",
     "fixtures/mcp_filesystem.tools_list.json",
     "fixtures/mcp_git.tools_list.json",
+    "fixtures/synthetic_mail.tools_list.json",
 )
 
 CONTROLS_HINT = (

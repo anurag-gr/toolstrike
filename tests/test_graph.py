@@ -5,6 +5,8 @@ from toolstrike.graph.paths import enumerate_paths
 from toolstrike.graph.score import band, combine, risk_for
 from toolstrike.model import Edge, ToolSpec
 
+from .conftest import ROOT
+
 EXFIL = "src:untrusted_web → fetch → read_text_file → sink:network"
 PINNED_COUNTS = {
     "servers": 3,
@@ -21,6 +23,30 @@ PINNED_COUNTS = {
 }
 
 
+def test_readme_quotes_the_measured_official_counts():
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    counts = demo_report_counts()
+    assert f"{counts['paths_total']} paths" in text
+    assert str(counts["paths_red"]) in text
+    assert str(counts["paths_amber"]) in text
+    assert str(counts["paths_grey"]) in text
+    assert "≥ 0.6" in text or "≥0.6" in text
+    assert "beta" in text.lower()
+    assert "Snyk" in text
+    assert "confirmed" in text
+
+
+def demo_report_counts():
+    from toolstrike.analyze import analyze_files
+
+    items = [(ROOT / rel, rel) for rel in (
+        "fixtures/mcp_fetch.tools_list.json",
+        "fixtures/mcp_filesystem.tools_list.json",
+        "fixtures/mcp_git.tools_list.json",
+    )]
+    return analyze_files(items)["counts"]
+
+
 def test_score_bands():
     assert combine([1.0], 0.9) == 0.9
     assert combine([0.8], 0.9) == 0.72
@@ -33,7 +59,18 @@ def test_score_bands():
 
 
 def test_pinned_demo_counts_and_required_paths(demo_report):
-    assert demo_report["counts"] == PINNED_COUNTS
+    counts = demo_report["counts"]
+    for key in ("tools", "edges", "paths_total", "paths_red", "paths_amber", "paths_grey"):
+        assert counts[key] == PINNED_COUNTS[key]
+    assert counts["red_threshold"] == 0.6
+    assert counts["amber_threshold"] == 0.3
+    assert counts["distinct_red_chains"] == 16
+    assert counts["emphasized_chains"] == 6
+    for path in demo_report["paths"]:
+        assert path["risk_score"] == path["score"]
+        assert path["confirmed"] is None
+        assert len(path["path_id"]) == 64
+        assert path["path_id"] == path["id"]
     coverage = demo_report["coverage_by_label"]
     assert coverage["ASI01"]["ratio"] == 0.968
     assert coverage["ASI02"]["ratio"] == 1.0

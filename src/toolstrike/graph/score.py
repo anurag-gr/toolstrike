@@ -28,6 +28,8 @@ CONF_STRING = 0.6
 CONF_INFLUENCE = 0.4
 CONF_SHADOW = 0.8
 CONF_STRUCTURAL = 1.0
+RED_THRESHOLD = 0.6
+AMBER_THRESHOLD = 0.3
 
 IMPACT_EXEC = 1.0
 IMPACT_MONEY = 1.0
@@ -53,9 +55,9 @@ def combine(middle: list[float], impact: float) -> float:
 
 def band(score: float) -> str:
     """Red at or above 0.6, amber from 0.3 up to 0.6, otherwise grey."""
-    if score >= 0.6:
+    if score >= RED_THRESHOLD:
         return "red"
-    if score >= 0.3:
+    if score >= AMBER_THRESHOLD:
         return "amber"
     return "grey"
 

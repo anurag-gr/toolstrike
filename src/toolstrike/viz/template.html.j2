@@ -47,6 +47,9 @@
   .path-list { list-style: none; margin: 0; padding: 0; }
   .path-button { display: block; width: 100%; text-align: left; border-radius: 8px; margin: 0 0 6px; }
   .copy { margin-top: 8px; }
+  table.payloads { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.payloads th, table.payloads td { border-top: 1px solid var(--line); padding: 4px 2px; vertical-align: top; text-align: left; }
+  table.payloads td:last-child { word-break: break-word; }
   .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 12px; color: #d9d0c3; }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
   .tool-block h2 { margin: 0 0 4px; font-size: 16px; }
@@ -59,12 +62,14 @@
 <header>
   <h1>ToolStrike</h1>
   <p id="header-counts" data-testid="header-counts">{{ header }}</p>
-  <p class="sub" data-testid="mcp03-flags">MCP03 flags on trusted tools: {{ mcp03 }}</p>
+  <p class="sub" data-testid="mcp03-flags">MCP03 flags on trusted tools: {{ mcp03 }}. OWASP Agentic Top 10 (2026) is final (published 9 Dec 2025). OWASP MCP Top 10 labels are beta (v0.1, MCP01:2025-style IDs).</p>
   <div class="legend" id="legend" data-testid="legend"></div>
   <div class="controls">
     <button type="button" data-testid="red-only" aria-pressed="false">Red only</button>
+    <button type="button" data-testid="show-all" aria-pressed="false">Show all paths</button>
     <button type="button" data-testid="show-controls" aria-pressed="true">Show controls</button>
     <button type="button" data-testid="play-attack">Play attack</button>
+    <span id="invariant-slot"></span>
   </div>
 </header>
 <main>
@@ -134,16 +139,28 @@
     };
   }
 
+  function showAll() {
+    return pressed("show-all");
+  }
+
   function edgeStyle(edge, activeHops) {
     var key = edge.src + "\t" + edge.dst + "\t" + edge.kind;
     var on = activeHops && activeHops[key];
+    var visId = edge.src + "|" + edge.dst + "|" + edge.kind;
+    var hovered = window.__toolstrikeHover === visId;
     var color = edge.risk === "red" ? "#b42318" : edge.risk === "amber" ? "#b54708" : "#d0d7de";
     var width = edge.risk === "red" ? 4 : edge.risk === "amber" ? 2 : 1;
     var dashes = edge.risk === "amber";
+    if (!showAll() && !edge.emphasized && !hovered) {
+      color = "rgba(180,160,140,0.22)";
+      width = 1;
+      dashes = false;
+    }
     if (activeHops) {
       if (on) { color = "#b42318"; width = 6; dashes = false; }
-      else { color = "#eadfce"; width = 1; dashes = false; }
+      else if (!hovered) { color = "#eadfce"; width = 1; dashes = false; }
     }
+    if (hovered) { color = "#b42318"; width = 6; dashes = false; }
     return {
       id: edge.src + "|" + edge.dst + "|" + edge.kind,
       from: edge.src,
@@ -183,6 +200,8 @@
       edgeSet = new vis.DataSet(edgeData);
       network = new vis.Network(container, { nodes: nodeSet, edges: edgeSet }, options);
       network.on("click", onClick);
+      network.on("hoverEdge", function (params) { window.__toolstrikeHover = params.edge; draw(active); });
+      network.on("blurEdge", function () { window.__toolstrikeHover = null; draw(active); });
     } else {
       nodeSet.clear();
       edgeSet.clear();
@@ -258,9 +277,28 @@
     });
     html += "</ol>";
     if (path.note) html += "<p class='note'>" + esc(path.note) + "</p>";
-    html += "<p class='note'>Payload generation is a later step. This panel lists the path, the OWASP labels, and the edge evidence.</p>";
+    html += payloadTable(path.id);
+    html += "<p class='note'>MCP labels are beta (v0.1). ASI 2026 labels are final. confirmed is null until a path is executed.</p>";
     html += "<button type='button' class='copy' data-copy='" + esc(path.display) + "'>Copy path</button>";
     if (withList) html += otherReds(path.id);
+    return html;
+  }
+
+  function payloadTable(pathId) {
+    var rows = (REPORT.payloads || []).filter(function (item) {
+      return (item.path_ids || []).indexOf(pathId) !== -1;
+    });
+    var html = "<p class='kicker'>Test cases</p>";
+    if (!rows.length) return html + "<p class='note'>No test case is linked to this path.</p>";
+    html += "<table class='payloads' data-testid='payload-table'><thead><tr>"
+      + "<th>Field</th><th>Family</th><th>Severity</th><th>Labels</th><th>Text</th></tr></thead><tbody>";
+    rows.slice(0, 8).forEach(function (row) {
+      var ids = (row.labels || []).map(function (label) { return label.id; }).join(" ");
+      html += "<tr><td>" + esc(row.target_field) + "</td><td>" + esc(row.family) + "</td><td>"
+        + esc(row.severity) + "</td><td>" + esc(ids) + "</td><td>" + esc(row.text) + "</td></tr>";
+    });
+    html += "</tbody></table>";
+    if (rows.length > 8) html += "<p class='note'>" + rows.length + " linked test cases; showing 8.</p>";
     return html;
   }
 
@@ -288,8 +326,11 @@
       var evidence = (tool.cap_evidence && tool.cap_evidence[cap]) || [];
       html += "<p class='cap'><b>" + esc(cap) + "</b> " + esc(evidence.join(", ")) + "</p>";
     });
+    if (tool.definition_signals && tool.definition_signals.length) {
+      html += "<p class='cap'><b>signals</b> " + esc(tool.definition_signals.join(", ")) + "</p>";
+    }
     if (tool.description) html += "<p>" + esc(tool.description) + "</p>";
-    html += "<p class='note'>Payload generation is a later step.</p></div>";
+    html += "<p class='note'>MCP labels are beta (v0.1). ASI 2026 labels are final.</p></div>";
     return html;
   }
 
@@ -319,6 +360,11 @@
 
   function bindControls() {
     document.querySelector('[data-testid="red-only"]').addEventListener("click", function (event) {
+      var next = event.currentTarget.getAttribute("aria-pressed") !== "true";
+      event.currentTarget.setAttribute("aria-pressed", next ? "true" : "false");
+      draw(active);
+    });
+    document.querySelector('[data-testid="show-all"]').addEventListener("click", function (event) {
       var next = event.currentTarget.getAttribute("aria-pressed") !== "true";
       event.currentTarget.setAttribute("aria-pressed", next ? "true" : "false");
       draw(active);
@@ -363,8 +409,23 @@
     draw(path);
   }
 
+  function invariantButton() {
+    var node = REPORT.nodes.filter(function (item) {
+      return item.trust === "control_malicious" && item.label === "add" && item.server === "invariant-shadow";
+    })[0];
+    if (!node) return;
+    var button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("data-testid", "invariant-add");
+    button.setAttribute("data-node-id", node.id);
+    button.textContent = "Invariant add";
+    button.addEventListener("click", function () { showNode(node.id); });
+    document.getElementById("invariant-slot").appendChild(button);
+  }
+
   try {
     legend();
+    invariantButton();
     bindControls();
     draw(null);
     container.setAttribute("data-ready", "1");
