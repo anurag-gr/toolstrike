@@ -1,0 +1,59 @@
+{
+ "mcp_fetch.tools_list.json": {
+  "sha256": "8d372e8c2dae9598e8e531c59333dd99d914515a20cf3373e4dd6c2e4c2ad532",
+  "captured": "2026-11-27",
+  "capture_cmd": "uvx mcp-server-fetch",
+  "server": {
+   "name": "mcp-fetch",
+   "version": "2026.11.27"
+  },
+  "tools": 1
+ },
+ "mcp_filesystem.tools_list.json": {
+  "sha256": "b0f34c8fdb56583d9b2e450823c1478a4c832b6accc49e1d6a3f9cf104505624",
+  "captured": "2026-11-27",
+  "capture_cmd": "npx -y @modelcontextprotocol/server-filesystem /tmp/fsroot",
+  "server": {
+   "name": "secure-filesystem-server",
+   "version": "2.4.1"
+  },
+  "tools": 16
+ },
+ "mcp_git.tools_list.json": {
+  "sha256": "93f84397f3f36613c59ed9bab067b7152c281f043f478cad90485072fcf20d88",
+  "captured": "2026-11-27",
+  "capture_cmd": "uvx mcp-server-git --repository /tmp/gitrepo",
+  "server": {
+   "name": "mcp-git",
+   "version": "2026.11.27"
+  },
+  "tools": 14
+ },
+ "mcp_memory.tools_list.json": {
+  "sha256": "6a703ee51febe27a8ddffd36581e17275a1dcfff477c5f23516ee97c01989401",
+  "captured": "2026-11-27",
+  "capture_cmd": "npx -y @modelcontextprotocol/server-memory",
+  "server": {
+   "name": "memory-server",
+   "version": "2.2.2"
+  },
+  "tools": 9
+ },
+ "openapi_petstore3.json": {
+  "sha256": "00441c05add60f28da55eb4563d3fb6bbda364ba8eb7b381e2e2c98613005c82",
+  "captured": "2026-11-27",
+  "capture_cmd": "curl -L https://petstore3.swagger.io/api/v3/openapi.json",
+  "openapi": "3.0.4"
+ },
+ "synthetic_mail.tools_list.json": {
+  "sha256": "443c0068028addf8204486ad8f7dbabdedf15f020a7d319b3047768fbcfa81e0",
+  "captured": "2026-11-27",
+  "capture_cmd": null,
+  "synthetic": true,
+  "server": {
+   "name": "synthetic-mail",
+   "version": "0.0.0"
+  },
+  "tools": 2
+ }
+}
