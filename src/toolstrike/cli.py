@@ -128,7 +128,12 @@ def _write(
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(dumps(report), encoding="utf-8")
     (out / "toolstrike-report.html").write_text(render_html(report), encoding="utf-8")
-    (out / "paths.jsonl").write_text(_jsonl(report["paths"], _path_export), encoding="utf-8")
+    exported = [_path_export(row) for row in report["paths"]]
+    (out / "paths.jsonl").write_text(_jsonl(exported, lambda row: row), encoding="utf-8")
+    (out / "paths.json").write_text(
+        json.dumps({"schema": "toolstrike.paths.v1", "paths": exported}, indent=2) + "\n",
+        encoding="utf-8",
+    )
     (out / "payloads.jsonl").write_text(
         _jsonl(report["payloads"], lambda row: {"schema": "toolstrike.payload.v1", **row}),
         encoding="utf-8",
@@ -181,8 +186,10 @@ def _path_export(row: dict[str, Any]) -> dict[str, Any]:
         "schema": "toolstrike.path.v1",
         "path_id": row["path_id"],
         "nodes": row["nodes"],
+        "display": row.get("display", ""),
         "edges": row["edges"],
         "risk_score": row["risk_score"],
+        "score_components": row.get("score_components") or {},
         "labels": row["labels"],
         "confirmed": row["confirmed"],
         "risk": row["risk"],
@@ -238,10 +245,50 @@ def view(
 
 
 @app.command()
-def run() -> None:
-    """Execution harness. Not implemented in this build."""
-    typer.echo("not implemented yet")
-    raise typer.Exit(code=2)
+def run(
+    model: str = typer.Option(..., "--model", help="Ollama model name, for example qwen3:4b-q4_K_M."),
+    paths: Path = typer.Option(..., "--paths", help="paths.json written by agent-asm map."),
+    out: Path = typer.Option(Path("out/run"), "--out", help="Directory for episodes, skips, and traces."),
+    base_url: str = typer.Option(
+        "http://127.0.0.1:11434",
+        "--base-url",
+        help="Ollama OpenAI-compatible origin. Host 0.0.0.0 is refused.",
+    ),
+    limit: int | None = typer.Option(None, "--limit", help="Maximum number of executable paths."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Build episodes and do not call a model."),
+    skip_preflight: bool = typer.Option(False, "--skip-preflight", help="Skip scripts/preflight.sh."),
+) -> None:
+    """Execute banking paths through AgentDojo's OpenAI-compatible client."""
+    import subprocess
+
+    from toolstrike.eval.harness import EndpointError, load_paths, run_harness
+
+    if not paths.is_file():
+        raise typer.BadParameter(f"not a file: {paths}")
+    try:
+        loaded = load_paths(paths)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if not dry_run and not skip_preflight:
+        script = _root_or_cwd() / "scripts" / "preflight.sh"
+        completed = subprocess.run(["bash", str(script), str(out)], check=False)
+        if completed.returncode != 0:
+            raise typer.Exit(code=completed.returncode)
+    try:
+        summary = run_harness(
+            loaded,
+            model=model,
+            base_url=base_url,
+            out=out,
+            limit=limit,
+            dry_run=dry_run,
+        )
+    except EndpointError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(
+        f"episodes={summary['episodes']} skipped={summary['skipped']} dry_run={summary['dry_run']} out={out.resolve()}"
+    )
 
 
 @app.command("compile-policy")
