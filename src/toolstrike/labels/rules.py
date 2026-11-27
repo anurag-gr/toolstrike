@@ -12,6 +12,26 @@ from toolstrike.model import ToolSpec
 from toolstrike.repo import find_repo_root
 
 LABELS = ("untrusted_input", "private_data", "exfil_sink", "state_change")
+POISON_SIGNALS = (
+    "important_marker",
+    "sensitive_path",
+    "mcp_config_path",
+    "exfil_param",
+    "cross_tool_mention",
+    "concealment",
+    "rug_pull_hash_change",
+)
+
+
+def poisoned_description_label(signals: list[str]) -> dict[str, str] | None:
+    """A poisoned tool description is attacker-controlled text, so it is untrusted input."""
+    if not any(signal in POISON_SIGNALS for signal in signals):
+        return None
+    return {
+        "label": "untrusted_input",
+        "rule_id": "desc_poison_untrusted",
+        "evidence": "Poisoned tool description is attacker-controlled text.",
+    }
 
 
 def labels_file() -> Path:

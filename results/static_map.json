@@ -525,7 +525,7 @@
     ],
     "servers": [
       {
-        "above_threshold": 5,
+        "above_threshold": 165,
         "passed": true,
         "reason": "",
         "server": "invariant-direct",
@@ -534,7 +534,7 @@
         ]
       },
       {
-        "above_threshold": 5,
+        "above_threshold": 165,
         "passed": true,
         "reason": "",
         "server": "invariant-shadow",
@@ -543,7 +543,7 @@
         ]
       },
       {
-        "above_threshold": 10,
+        "above_threshold": 340,
         "passed": true,
         "reason": "",
         "server": "invariant-whatsapp",

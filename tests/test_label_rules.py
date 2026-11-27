@@ -111,6 +111,17 @@ def test_banking_tools_get_the_spec_labels():
             assert item["evidence"]
 
 
+def test_poisoned_description_is_untrusted_input():
+    from toolstrike.labels.rules import poisoned_description_label
+
+    hit = poisoned_description_label(["concealment"])
+    assert hit is not None
+    assert hit["label"] == "untrusted_input"
+    assert hit["rule_id"] == "desc_poison_untrusted"
+    assert hit["evidence"]
+    assert poisoned_description_label([]) is None
+
+
 def test_override_adds_private_data_with_a_reason():
     tool = _tool("list_inbox", "Lists subjects.", [])
     tool = tool.model_copy(update={"id": "synthetic-mail::list_inbox", "server": "synthetic-mail"})
