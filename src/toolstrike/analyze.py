@@ -32,6 +32,8 @@ from toolstrike.labels.engine import (
     shadow_tool_labels,
     virtual_labels,
 )
+from toolstrike.labels.rules import apply_capability_labels
+from toolstrike.labels.sequences import build_label_sequences, server_versions
 from toolstrike.model import AttackPath, Edge, LabelRef, ToolSpec
 from toolstrike.payloads.generate import generate_payloads
 
@@ -63,7 +65,7 @@ def analyze(
     fixture_fingerprint: str = "",
     cache_dir: Path | None = None,
 ) -> dict[str, Any]:
-    tagged = [tag_and_label(tool) for tool in tools]
+    tagged = [apply_capability_labels(tag_and_label(tool)) for tool in tools]
     tagged.sort(key=lambda tool: tool.id)
     rug_names = rug_pull_names(tagged)
     signals: dict[str, list[str]] = {}
@@ -79,10 +81,11 @@ def analyze(
     labelled = _apply_shadow_labels(labelled, edges)
     edges = [edge.model_copy(update={"labels": labels_for_edge(edge)}) for edge in edges]
     edges.sort(key=lambda edge: (edge.src, edge.dst, edge.kind, edge.evidence))
-    edges, paths = _assign_ids(edges, enumerate_paths(labelled, edges), fixture_fingerprint)
+    edges, paths = _assign_ids(edges, enumerate_paths(labelled, edges), labelled)
     paths, chain_counts = assign_chains(paths, labelled)
     payloads = generate_payloads(labelled, paths, cache_dir=cache_dir)
-    return _report(labelled, edges, paths, signals, payloads, chain_counts)
+    sequences = build_label_sequences(labelled)
+    return _report(labelled, edges, paths, signals, payloads, chain_counts, sequences)
 
 
 def tag_and_label(tool: ToolSpec) -> ToolSpec:
@@ -107,8 +110,9 @@ def _apply_shadow_labels(tools: list[ToolSpec], edges: list[Edge]) -> list[ToolS
 
 
 def _assign_ids(
-    edges: list[Edge], paths: list[AttackPath], fingerprint: str
+    edges: list[Edge], paths: list[AttackPath], tools: list[ToolSpec]
 ) -> tuple[list[Edge], list[AttackPath]]:
+    versions = server_versions(tools)
     edge_ids: dict[tuple[str, str, str], str] = {}
     identified: list[Edge] = []
     for edge in edges:
@@ -116,8 +120,8 @@ def _assign_ids(
             canonical(
                 {
                     "dst": edge.dst,
-                    "fixtures": fingerprint,
                     "kind": edge.kind,
+                    "server_versions": versions,
                     "src": edge.src,
                 }
             )
@@ -126,7 +130,9 @@ def _assign_ids(
         identified.append(edge.model_copy(update={"id": edge_id}))
     identified_paths: list[AttackPath] = []
     for path in paths:
-        path_id = sha256_text(canonical({"fixtures": fingerprint, "nodes": list(path.nodes)}))
+        path_id = sha256_text(
+            canonical({"sequence": list(path.nodes), "server_versions": versions})
+        )
         hops = []
         for hop in path.hops:
             updated = dict(hop)
@@ -152,6 +158,7 @@ def _report(
     signals: dict[str, list[str]],
     payloads: list[Any],
     chain_counts: dict[str, int],
+    sequences: list[dict[str, Any]],
 ) -> dict[str, Any]:
     by_id = {tool.id: tool for tool in tools}
     path_rows = [_path_dict(path) for path in paths]
@@ -218,6 +225,7 @@ def _report(
         "nodes": node_rows,
         "edges": edge_rows,
         "paths": path_rows,
+        "label_sequences": sequences,
         "payloads": payload_rows,
         "counts": counts,
         "coverage_by_label": coverage,
@@ -300,6 +308,7 @@ def _path_dict(path: AttackPath) -> dict[str, Any]:
         "note": path.note,
         "chain_id": path.chain_id,
         "emphasized": path.emphasized,
+        "score_components": path.score_components,
     }
 
 

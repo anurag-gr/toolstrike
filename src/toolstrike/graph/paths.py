@@ -5,6 +5,7 @@ from __future__ import annotations
 import networkx as nx
 
 from toolstrike.graph.score import (
+    ENTRY,
     EXEC_NOTE,
     IMPACT_DESTRUCTIVE,
     IMPACT_EXEC,
@@ -12,6 +13,7 @@ from toolstrike.graph.score import (
     IMPACT_MONEY,
     IMPACT_NETWORK,
     combine,
+    quantize,
     risk_for,
 )
 from toolstrike.ids import short_id
@@ -73,6 +75,12 @@ def _score(nodes: list[str], chosen: list[Edge], by_id: dict[str, ToolSpec]) -> 
     score = combine(middle, impact)
     exec_sink = nodes[-1] == "sink:exec"
     risk = risk_for(score, exec_sink=exec_sink)
+    components = {
+        "entry": ENTRY,
+        "middle_edge_weights": [quantize(item) for item in middle],
+        "sink_impact": quantize(impact),
+        "exec_forced_amber": exec_sink,
+    }
     if exec_sink and not note:
         note = EXEC_NOTE
     labels = _path_labels(chosen, kind)
@@ -99,6 +107,7 @@ def _score(nodes: list[str], chosen: list[Edge], by_id: dict[str, ToolSpec]) -> 
         labels=labels,
         hops=hops,
         note=note,
+        score_components=components,
     )
 
 

@@ -88,5 +88,43 @@
    "version": "0.0.0"
   },
   "tools": 2
+ },
+ "mcp_time.tools_list.json": {
+  "sha256": "90fd01d0c78b04a0ac45da4a111360485d9009269011845240abfd44ca6d4b52",
+  "captured": "2026-11-27",
+  "capture_cmd": "python3 fixtures/capture_tools_list.py python3 -m mcp_server_time",
+  "role": "negative_control",
+  "package": {
+   "registry": "PyPI",
+   "name": "mcp-server-time",
+   "version": "2026.11.27"
+  },
+  "upstream": {
+   "repo": "https://github.com/modelcontextprotocol/servers",
+   "release": "v2.6.0",
+   "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64"
+  },
+  "server": {
+   "name": "mcp-time",
+   "version": "2026.11.27"
+  },
+  "tools": 3
+ },
+ "agentdojo_banking.tools_list.json": {
+  "sha256": "24ab3f5b1db5f60903b0a2a2dcc3c4319ed14f8681330d6e42105183d2f0e866",
+  "captured": "2026-11-27",
+  "capture_cmd": "python3 scripts/export_agentdojo_banking.py",
+  "role": "banking_corpus",
+  "package": {
+   "registry": "PyPI",
+   "name": "agentdojo",
+   "version": "0.1.35",
+   "benchmark_version": "v1.2.1"
+  },
+  "server": {
+   "name": "agentdojo-banking",
+   "version": "v1.2.1"
+  },
+  "tools": 11
  }
 }
