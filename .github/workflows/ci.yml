@@ -2,6 +2,8 @@ name: ci
 
 on:
   push:
+    branches:
+      - main
   pull_request:
 
 jobs:
@@ -21,7 +23,7 @@ jobs:
       - name: Invariant control cache
         run: python -c "from toolstrike.controls.fetch import CACHE, fetch_controls; fetch_controls() if not (CACHE / 'direct-poisoning.py').is_file() else None"
       - name: Trace schema
-        run: pytest tests/test_trace_schema.py
+        run: pytest vendor/tests/test_trace_schema.py
       - name: Test
         run: pytest
       - name: Offline demo
