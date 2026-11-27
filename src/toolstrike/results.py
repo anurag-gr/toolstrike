@@ -32,26 +32,24 @@ MARKER = re.compile(r"<!--num:([A-Za-z0-9_.-]+)-->(.*?)<!--/num-->", re.DOTALL)
 
 def build(root: Path | None = None) -> dict[str, Any]:
     root = root or find_repo_root()
-    official_report = analyze_files([(root / rel, rel) for rel in OFFICIAL])
-    official = _summarize(official_report)
+    official_v1 = analyze_files([(root / rel, rel) for rel in OFFICIAL], scorer="v1")
+    official_v0 = analyze_files([(root / rel, rel) for rel in OFFICIAL], scorer="v0")
+    official = _summarize(official_v1)
     official["histogram_note"] = (
-        "Bins count label-path risk_score. above_threshold counts the red band, risk_score >= 0.6."
+        "Bins count scorer v1 risk_score. above_threshold counts paths at or above 0.6."
     )
-    legacy = official_report["legacy_graph"]
-    per_corpus = []
-    for name, rel, synthetic in CORPORA:
-        row = _counts(root, (rel,))
-        row["name"] = name
-        row["fixture"] = rel
-        row["synthetic"] = synthetic
-        if synthetic:
-            row["label"] = SYNTHETIC_LABEL
-        per_corpus.append(row)
+    legacy = official_v1["legacy_graph"]
+    per_corpus = _corpus_rows(root, "v1")
+    scorer_v0 = {"official": _summarize(official_v0), "per_corpus": _corpus_rows(root, "v0")}
+    scorer_v1 = {"official": official, "per_corpus": per_corpus}
     document = {
         "schema": "toolstrike.static_map.v1",
         "headline": "TBD",
         "threshold": {"red": RED_THRESHOLD, "amber": AMBER_THRESHOLD},
+        "scorer": "v1",
         "official_three_servers": official,
+        "scorer_v0": scorer_v0,
+        "scorer_v1": scorer_v1,
         "legacy_graph_model": {
             "label": legacy["label"],
             "paths_total": legacy["paths_total"],
@@ -78,7 +76,7 @@ def build(root: Path | None = None) -> dict[str, Any]:
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     _fill_readme(root, document)
-    _write_histograms(root, official_report, document["legacy_graph_model"])
+    _write_histograms(root, official_v0, official_v1, document["legacy_graph_model"])
     return document
 
 
@@ -111,29 +109,64 @@ def _summarize(report: dict[str, Any]) -> dict[str, Any]:
         "paths_grey": counts["paths_grey"],
         "distinct_red_chains": counts["distinct_red_chains"],
         "histogram_bins": _bins([path["risk_score"] for path in report["paths"]]),
+        "distinct_scores": len({path["risk_score"] for path in report["paths"]}),
     }
 
 
-def _counts(root: Path, relative: tuple[str, ...]) -> dict[str, Any]:
-    return _summarize(analyze_files([(root / rel, rel) for rel in relative]))
+def _corpus_rows(root: Path, scorer: str) -> list[dict[str, Any]]:
+    rows = []
+    for name, rel, synthetic in CORPORA:
+        row = _counts(root, (rel,), scorer)
+        row["name"] = name
+        row["fixture"] = rel
+        row["synthetic"] = synthetic
+        if synthetic:
+            row["label"] = SYNTHETIC_LABEL
+        rows.append(row)
+    return rows
+
+
+def _counts(root: Path, relative: tuple[str, ...], scorer: str = "v1") -> dict[str, Any]:
+    return _summarize(analyze_files([(root / rel, rel) for rel in relative], scorer=scorer))
+
+
+def _one_histogram(report: dict[str, Any], path: Path, *, title: str, caption: str) -> None:
+    counts = report["counts"]
+    write_histogram(
+        _buckets_from_bins(_summarize(report)["histogram_bins"]),
+        {
+            "paths_total": counts["paths_total"],
+            "paths_red": counts["paths_red"],
+            "paths_amber": counts["paths_amber"],
+            "paths_grey": counts["paths_grey"],
+        },
+        path,
+        title=title,
+        caption=caption,
+    )
 
 
 def _buckets_from_bins(bins: list[dict[str, Any]]) -> list[int]:
     return [int(item["count"]) for item in bins]
 
 
-def _write_histograms(root: Path, official_report: dict[str, Any], legacy: dict[str, Any]) -> None:
-    live_counts = official_report["counts"]
-    write_histogram(
-        _buckets_from_bins(_summarize(official_report)["histogram_bins"]),
-        {
-            "paths_total": live_counts["paths_total"],
-            "paths_red": live_counts["paths_red"],
-            "paths_amber": live_counts["paths_amber"],
-            "paths_grey": live_counts["paths_grey"],
-        },
+def _write_histograms(
+    root: Path,
+    official_v0: dict[str, Any],
+    official_v1: dict[str, Any],
+    legacy: dict[str, Any],
+) -> None:
+    _one_histogram(
+        official_v0,
         root / "docs" / "risk-distribution.svg",
-        title="ToolStrike label-path risk distribution",
+        title="scorer v0 label paths",
+        caption="scorer v0",
+    )
+    _one_histogram(
+        official_v1,
+        root / "docs" / "risk-distribution-v1.svg",
+        title="scorer v1 label paths",
+        caption="scorer v1",
     )
     write_histogram(
         _buckets_from_bins(legacy["histogram_bins"]),

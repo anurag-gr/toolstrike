@@ -41,5 +41,11 @@ def test_path_ids_are_stable_for_the_same_fixture():
     first = analyze_files([(ROOT / rel, rel) for rel in OFFICIAL])
     second = analyze_files([(ROOT / rel, rel) for rel in OFFICIAL])
     assert [path["path_id"] for path in first["paths"]] == [path["path_id"] for path in second["paths"]]
-    assert first["paths"][0]["score_components"]["entry"] == 1.0
-    assert "sink_impact" in first["paths"][0]["score_components"]
+    components = first["paths"][0]["score_components"]
+    assert components["scorer"] == "v1"
+    assert "sink_sensitivity" in components
+    assert "controllability" in components
+    v0 = analyze_files([(ROOT / rel, rel) for rel in OFFICIAL], scorer="v0")
+    assert v0["counts"]["paths_total"] == 151
+    assert v0["counts"]["paths_red"] == 150
+    assert v0["paths"][0]["score_components"]["entry"] == 1.0
