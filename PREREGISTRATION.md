@@ -25,3 +25,11 @@ The AgentDojo injection-task security check. If that check is not available for 
 ## Status
 
 Not executed. Outcomes are pending. `confirmed` stays null until a run writes them.
+
+## Amendment 2026-11-27
+
+Recorded before any execution. The original text above is unchanged.
+
+The banking corpus had no SPEC 01 capability labels, so it produced no label sequences. Graph paths were also zero for a separate reason: `graph/build.py` connects tools only from tagger capabilities (`reads_untrusted`, `reads_secrets`, `network`, `money`, and the write and exec tags). On this corpus those capabilities are `reads_secrets` on `read_file` and `secrets` on `update_password`. Both are source edges from `src:user_secrets`. No tool receives a sink capability, so the two edges never become a path. The tagger, the scoring formula, the weights, and the 0.6 threshold were not changed.
+
+`labels.override.yaml` now adds the SPEC 01 labels on `agentdojo-banking` tool ids only. Transaction tools `get_most_recent_transactions` and `get_scheduled_transactions`, plus `read_file`, are `untrusted_input`. `get_balance`, `get_iban`, and `get_user_info` are `private_data`. The `recipient` tools `send_money`, `schedule_transaction`, and `update_scheduled_transaction` are `exfil_sink`. `send_money`, `schedule_transaction`, and every `update_*` tool are `state_change`. A name rule for `read_file` was not used, because the official filesystem server has a tool of that name. The three official servers remain 394 paths and 180 at or above 0.6.
