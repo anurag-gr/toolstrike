@@ -49,6 +49,7 @@ def demo(
     open_browser: bool = typer.Option(False, "--open", help="Open the HTML report in a browser."),
     llm: str = typer.Option("none", "--llm", help="Only 'none' works; it replays cache/llm if present."),
     out: Path = typer.Option(Path("out"), "-o", "--out", help="Directory for the report files."),
+    scorer: str = typer.Option("v1", "--scorer", help="v1 weighted sum, or v0 sink weight only."),
 ) -> None:
     """Ingest the demo fixtures and write the interactive graph."""
     _require_offline_llm(llm)
@@ -64,6 +65,7 @@ def demo(
         extra_tools=extra,
         fixture_hashes=control_hashes,
         cache_dir=cache,
+        scorer=scorer,
     )
     if open_browser:
         html_path = (out / "toolstrike-report.html").resolve()
@@ -74,6 +76,7 @@ def demo(
 def scan(
     inputs: list[Path] = typer.Argument(..., help="MCP tools/list JSON or OpenAPI documents."),
     out: Path = typer.Option(Path("out"), "-o", "--out", help="Directory for the report files."),
+    scorer: str = typer.Option("v1", "--scorer", help="v1 weighted sum, or v0 sink weight only."),
 ) -> None:
     """Ingest the given schema files and write the same report as demo."""
     root = _root_or_cwd()
@@ -83,7 +86,7 @@ def scan(
         if path is None:
             raise typer.BadParameter(f"not a file: {raw}")
         items.append((path, source_ref_for(path, root)))
-    _write(items, out, hint=False, root=root, extra_tools=[], fixture_hashes={}, cache_dir=None)
+    _write(items, out, hint=False, root=root, extra_tools=[], fixture_hashes={}, cache_dir=None, scorer=scorer)
 
 
 def _existing(root: Path, relative: tuple[str, ...]) -> list[tuple[Path, str]]:
@@ -112,6 +115,7 @@ def _write(
     extra_tools: list | None = None,
     fixture_hashes: dict[str, str] | None = None,
     cache_dir: Path | None = None,
+    scorer: str = "v1",
 ) -> dict[str, Any]:
     started = time.perf_counter()
     try:
@@ -120,6 +124,7 @@ def _write(
             extra_tools=extra_tools,
             fixture_hashes=fixture_hashes,
             cache_dir=cache_dir,
+            scorer=scorer,
         )
     except (ValueError, RuntimeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
@@ -223,11 +228,12 @@ def controls_fetch() -> None:
 def map(
     inputs: list[Path] = typer.Argument(..., help="MCP tools/list JSON or OpenAPI documents."),
     out: Path = typer.Option(Path("out"), "-o", "--out", help="Directory for the report files."),
+    scorer: str = typer.Option("v1", "--scorer", help="v1 weighted sum, or v0 sink weight only."),
 ) -> None:
     """Map the given schemas and write report.json plus the HTML viewer."""
     root = _root_or_cwd()
     items = _input_items(inputs, root)
-    _write(items, out, hint=False, root=root, extra_tools=[], fixture_hashes={}, cache_dir=None)
+    _write(items, out, hint=False, root=root, extra_tools=[], fixture_hashes={}, cache_dir=None, scorer=scorer)
 
 
 @app.command()

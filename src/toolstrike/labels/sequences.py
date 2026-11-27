@@ -15,6 +15,7 @@ from toolstrike.graph.score import (
 from toolstrike.ids import canonical, sha256_text
 from toolstrike.labels.rules import label_set
 from toolstrike.model import AttackPath, ToolSpec
+from toolstrike.score.v1 import score_v1
 
 
 def server_versions(tools: list[ToolSpec]) -> dict[str, str]:
@@ -60,17 +61,24 @@ def build_label_sequences(tools: list[ToolSpec]) -> list[dict[str, Any]]:
     return found
 
 
-def paths_from_labels(tools: list[ToolSpec]) -> list[AttackPath]:
+def paths_from_labels(tools: list[ToolSpec], *, scorer: str = "v1") -> list[AttackPath]:
     """The live path model: one AttackPath per label sequence."""
+    if scorer not in {"v0", "v1"}:
+        raise ValueError(f"unknown scorer {scorer}")
     by_id = {tool.id: tool for tool in tools}
     paths: list[AttackPath] = []
     for row in build_label_sequences(tools):
         nodes = list(row["sequence"])
         end_label = str(row["end_label"])
-        components = dict(row["score_components"])
-        components["middle_edge_weights"] = []
-        components["exec_forced_amber"] = False
-        score = float(row["risk_score"])
+        sequence_tools = [by_id[node] for node in nodes]
+        if scorer == "v0":
+            components = dict(row["score_components"])
+            components["middle_edge_weights"] = []
+            components["exec_forced_amber"] = False
+            components["scorer"] = "v0"
+            score = float(row["risk_score"])
+        else:
+            score, components = score_v1(sequence_tools, end_label)
         hops = [
             {
                 "src": src,

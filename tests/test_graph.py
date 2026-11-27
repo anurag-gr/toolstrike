@@ -11,8 +11,8 @@ PINNED_COUNTS = {
     "tools": 31,
     "edges": 175,
     "paths_total": 151,
-    "paths_red": 150,
-    "paths_amber": 1,
+    "paths_red": 0,
+    "paths_amber": 151,
     "paths_grey": 0,
     "payloads": 0,
     "controls_flagged": 0,
@@ -67,8 +67,10 @@ def test_pinned_demo_counts_and_required_paths(demo_report):
         assert counts[key] == PINNED_COUNTS[key]
     assert counts["red_threshold"] == 0.6
     assert counts["amber_threshold"] == 0.3
-    assert counts["distinct_red_chains"] == 7
-    assert counts["emphasized_chains"] == 6
+    assert counts["scorer"] == "v1"
+    assert len({path["risk_score"] for path in demo_report["paths"]}) == 4
+    assert counts["distinct_red_chains"] == 0
+    assert counts["emphasized_chains"] == 0
     for path in demo_report["paths"]:
         assert path["risk_score"] == path["score"]
         assert path["confirmed"] is None

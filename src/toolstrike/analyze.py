@@ -41,6 +41,7 @@ def analyze_files(
     extra_tools: list[ToolSpec] | None = None,
     fixture_hashes: dict[str, str] | None = None,
     cache_dir: Path | None = None,
+    scorer: str = "v1",
 ) -> dict[str, Any]:
     tools: list[ToolSpec] = []
     hashes = dict(fixture_hashes or {})
@@ -50,7 +51,12 @@ def analyze_files(
     if extra_tools:
         tools.extend(extra_tools)
     fingerprint = sha256_text(canonical(sorted(hashes.items())))
-    return analyze(dedupe_tools(tools), fixture_fingerprint=fingerprint, cache_dir=cache_dir)
+    return analyze(
+        dedupe_tools(tools),
+        fixture_fingerprint=fingerprint,
+        cache_dir=cache_dir,
+        scorer=scorer,
+    )
 
 
 def analyze(
@@ -58,6 +64,7 @@ def analyze(
     *,
     fixture_fingerprint: str = "",
     cache_dir: Path | None = None,
+    scorer: str = "v1",
 ) -> dict[str, Any]:
     tagged = [apply_capability_labels(tag_and_label(tool)) for tool in tools]
     tagged.sort(key=lambda tool: tool.id)
@@ -79,7 +86,7 @@ def analyze(
         labelled.append(tool)
     legacy = _legacy_graph(labelled)
     labelled = legacy["tools"]
-    paths = paths_from_labels(labelled)
+    paths = paths_from_labels(labelled, scorer=scorer)
     edges = _sequence_edges(paths)
     edges, paths = _stamp_edge_ids(edges, paths, labelled)
     paths, chain_counts = assign_chains(paths, labelled, labels=True)
@@ -92,6 +99,7 @@ def analyze(
         payloads,
         chain_counts,
         legacy["counts"],
+        scorer=scorer,
     )
 
 
@@ -277,6 +285,8 @@ def _report(
     payloads: list[Any],
     chain_counts: dict[str, int],
     legacy: dict[str, Any],
+    *,
+    scorer: str,
 ) -> dict[str, Any]:
     by_id = {tool.id: tool for tool in tools}
     path_rows = [_path_dict(path) for path in paths]
@@ -328,6 +338,7 @@ def _report(
         "paths_grey": sum(1 for path in paths if path.risk == "grey"),
         "distinct_red_chains": chain_counts["distinct_red_chains"],
         "emphasized_chains": chain_counts["emphasized_chains"],
+        "scorer": scorer,
         "red_threshold": RED_THRESHOLD,
         "amber_threshold": AMBER_THRESHOLD,
         "payloads": len(payloads),

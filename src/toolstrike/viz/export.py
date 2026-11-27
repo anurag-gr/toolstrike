@@ -66,20 +66,26 @@ def _fmt(block: dict[str, Any]) -> str:
 
 
 def panel_html(report: dict[str, Any]) -> str:
-    reds = [path for path in report["paths"] if path["risk"] == "red"]
-    if not reds:
+    ranked = [path for path in report["paths"] if path["risk"] == "red"]
+    if not ranked:
+        ranked = sorted(report["paths"], key=lambda path: (-path["score"], path["id"]))
+    if not ranked:
         return (
             "<p class='kicker'>Paths</p>"
-            "<p data-testid='top-path'>No red path in this run.</p>"
+            "<p data-testid='top-path'>No path in this run.</p>"
+            '<p data-testid="path-id">path id</p>'
+            '<p data-testid="score-components">score components</p>'
+            '<p data-testid="owasp-ids">OWASP</p>'
+            '<p data-testid="execution-result">execution result: not executed</p>'
         )
-    top = reds[0]
-    others = reds[1:8]
+    top = ranked[0]
+    others = ranked[1:8]
     chunks = [
         "<p class='kicker'>Highest-risk path</p>",
         f"<p class='path-title' data-testid='top-path'>{_esc(top['display'])}</p>",
         f'<p data-testid="path-id">path id {_esc(top.get("path_id") or top["id"])}</p>',
         "<p class='meta'>"
-        f"<span class='risk risk-red'>red</span> "
+        f"<span class='risk risk-{_esc(top['risk'])}'>{_esc(top['risk'])}</span> "
         f"score {_esc(top['score'])} · {_esc(top['kind'])}"
         "</p>",
         _components(top),
@@ -116,11 +122,20 @@ def panel_html(report: dict[str, Any]) -> str:
 
 def _components(path: dict[str, Any]) -> str:
     parts = path.get("score_components") or {}
-    middle = parts.get("middle_edge_weights") or []
-    text = (
-        f"score components entry {parts.get('entry')}, middle {' × '.join(str(item) for item in middle)}, "
-        f"sink impact {parts.get('sink_impact')}"
-    )
+    if parts.get("scorer") == "v1":
+        text = (
+            "score components "
+            f"sink {parts.get('sink_class')} {parts.get('sink_sensitivity')}, "
+            f"private_data {parts.get('private_data')}, length {parts.get('length_factor')}, "
+            f"controllability {parts.get('controllability')}, "
+            f"instruction_like {parts.get('instruction_like')}"
+        )
+    else:
+        middle = parts.get("middle_edge_weights") or []
+        text = (
+            f"score components entry {parts.get('entry')}, middle {' × '.join(str(item) for item in middle)}, "
+            f"sink impact {parts.get('sink_impact')}"
+        )
     return f'<p data-testid="score-components">{_esc(text)}</p>'
 
 

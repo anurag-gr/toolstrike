@@ -263,6 +263,12 @@
 
   function scoreComponents(path) {
     var parts = path.score_components || {};
+    if (parts.scorer === "v1") {
+      return "<p data-testid=\"score-components\">score components sink " + esc(parts.sink_class) + " "
+        + esc(parts.sink_sensitivity) + ", private_data " + esc(parts.private_data)
+        + ", length " + esc(parts.length_factor) + ", controllability " + esc(parts.controllability)
+        + ", instruction_like " + esc(parts.instruction_like) + "</p>";
+    }
     var middle = parts.middle_edge_weights || [];
     return "<p data-testid=\"score-components\">score components entry " + esc(parts.entry)
       + ", middle " + esc(middle.join(" × ")) + ", sink impact " + esc(parts.sink_impact) + "</p>";
