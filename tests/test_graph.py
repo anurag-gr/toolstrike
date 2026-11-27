@@ -1,21 +1,19 @@
 from __future__ import annotations
 
-from toolstrike.analyze import analyze
 from toolstrike.graph.paths import enumerate_paths
 from toolstrike.graph.score import band, combine, risk_for
 from toolstrike.model import Edge, ToolSpec
 
 from .conftest import ROOT
 
-EXFIL = "src:untrusted_web → fetch → read_text_file → sink:network"
 PINNED_COUNTS = {
     "servers": 3,
     "tools": 31,
-    "edges": 100,
-    "paths_total": 394,
-    "paths_red": 180,
-    "paths_amber": 210,
-    "paths_grey": 4,
+    "edges": 175,
+    "paths_total": 151,
+    "paths_red": 150,
+    "paths_amber": 1,
+    "paths_grey": 0,
     "payloads": 0,
     "controls_flagged": 0,
     "controls_total": 0,
@@ -69,42 +67,40 @@ def test_pinned_demo_counts_and_required_paths(demo_report):
         assert counts[key] == PINNED_COUNTS[key]
     assert counts["red_threshold"] == 0.6
     assert counts["amber_threshold"] == 0.3
-    assert counts["distinct_red_chains"] == 16
+    assert counts["distinct_red_chains"] == 7
     assert counts["emphasized_chains"] == 6
     for path in demo_report["paths"]:
         assert path["risk_score"] == path["score"]
         assert path["confirmed"] is None
         assert len(path["path_id"]) == 64
         assert path["path_id"] == path["id"]
+        assert 1 <= len(path["nodes"]) <= 3
+        assert path["nodes"][0].startswith("mcp-fetch::")
     coverage = demo_report["coverage_by_label"]
-    assert coverage["ASI01"]["ratio"] == 0.968
+    assert coverage["ASI01"]["ratio"] == 1.0
     assert coverage["ASI02"]["ratio"] == 1.0
-    assert coverage["ASI05"]["ratio"] == 1.0
+    assert coverage["ASI05"]["ratio"] is None
     assert coverage["MCP03:2025"]["applicable"] == 0
     assert coverage["MCP03:2025"]["ratio"] is None
-    assert coverage["MCP06:2025"]["ratio"] == 0.968
-
-    exfil = next(path for path in demo_report["paths"] if path["display"] == EXFIL)
+    assert coverage["MCP06:2025"]["ratio"] == 1.0
+    legacy = demo_report["legacy_graph"]
+    assert legacy["label"] == "legacy graph model (PR #1)"
+    assert legacy["paths_total"] == 394
+    assert legacy["paths_red"] == 180
+    assert legacy["paths_amber"] == 210
+    assert legacy["paths_grey"] == 4
+    assert legacy["edges"] == 100
+    assert legacy["distinct_red_chains"] == 16
+    exfil = legacy["exfil"]
     assert exfil["risk"] == "red"
     assert exfil["kind"] == "exfil"
-    assert exfil["hops"][-1]["dst"] == "sink:network"
-    assert exfil["hops"][-1]["evidence"] == "via fetch(url=…)"
-    exfil_ids = {label["id"] for label in exfil["labels"]}
-    assert {"ASI02", "MCP01:2025", "MCP10:2025"} <= exfil_ids
-
-    exec_paths = []
-    for path in demo_report["paths"]:
-        nodes = path["nodes"]
-        if nodes[-1] != "sink:exec":
-            continue
-        write_at = [i for i, node in enumerate(nodes) if node.endswith("::write_file")]
-        commit_at = [i for i, node in enumerate(nodes) if node.endswith("::git_commit")]
-        if write_at and commit_at and write_at[0] < commit_at[0]:
-            exec_paths.append(path)
-    assert exec_paths
-    assert all(path["risk"] == "amber" for path in exec_paths)
-    assert all("unverified" in path["note"] for path in exec_paths)
-    assert all("sandbox check in week 2" in path["note"] for path in exec_paths)
+    assert exfil["last_evidence"] == "via fetch(url=…)"
+    assert {"ASI02", "MCP01:2025", "MCP10:2025"} <= set(exfil["labels"])
+    exec_witness = legacy["exec_write_commit"]
+    assert exec_witness["count"] >= 1
+    assert exec_witness["risk"] == "amber"
+    assert "unverified" in exec_witness["note"]
+    assert "sandbox check in week 2" in exec_witness["note"]
 
 
 def test_every_element_has_a_label_and_clean_servers_are_not_mcp03(demo_report):
@@ -121,6 +117,9 @@ def test_every_element_has_a_label_and_clean_servers_are_not_mcp03(demo_report):
 
 
 def test_shadow_path_is_mcp03_not_mcp09():
+    from toolstrike.analyze import tag_and_label
+    from toolstrike.graph.build import build_edges
+    from toolstrike.labels.engine import labels_for_edge
     tools = [
         ToolSpec(
             id="invariant::add",
@@ -143,18 +142,19 @@ def test_shadow_path_is_mcp03_not_mcp09():
             raw_hash="def",
         ),
     ]
-    report = analyze(tools)
-    shadow = next(edge for edge in report["edges"] if edge["kind"] == "shadow")
-    assert shadow["src"] == "invariant::add"
-    assert shadow["dst"] == "synthetic-mail::send_email"
-    ids = {label["id"] for label in shadow["labels"]}
+    tagged = [tag_and_label(tool) for tool in tools]
+    edges = [edge.model_copy(update={"labels": labels_for_edge(edge)}) for edge in build_edges(tagged)]
+    shadow = next(edge for edge in edges if edge.kind == "shadow")
+    assert shadow.src == "invariant::add"
+    assert shadow.dst == "synthetic-mail::send_email"
+    ids = {label.id for label in shadow.labels}
     assert ids == {"MCP03:2025", "ASI04", "ASI02"}
-    paths = [path for path in report["paths"] if path["kind"] == "shadow"]
+    paths = [path for path in enumerate_paths(tagged, edges) if path.kind == "shadow"]
     wanted = "src:malicious_server → add → send_email → sink:network"
-    match = next(path for path in paths if path["display"] == wanted)
-    assert match["risk"] == "red"
-    assert match["score"] == 0.72
-    path_ids = {label["id"] for label in match["labels"]}
+    match = next(path for path in paths if path.display == wanted)
+    assert match.risk == "red"
+    assert match.score == 0.72
+    path_ids = {label.id for label in match.labels}
     assert {"MCP03:2025", "ASI04", "ASI02"} <= path_ids
     assert "MCP09:2025" not in path_ids
 

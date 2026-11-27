@@ -13,8 +13,27 @@ def write_distribution(report_path: Path, out_path: Path) -> dict[str, int]:
     scores = [float(path["risk_score"]) for path in report["paths"]]
     counts = _buckets(scores)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(_svg(counts, report["counts"]), encoding="utf-8")
+    out_path.write_text(
+        _svg(counts, report["counts"], title="ToolStrike label-path risk distribution"),
+        encoding="utf-8",
+    )
     return {"paths": len(scores), "buckets": len(counts)}
+
+
+def write_histogram(
+    buckets: list[int],
+    summary: dict,
+    out_path: Path,
+    *,
+    title: str,
+    caption: str = "",
+) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(_svg(buckets, summary, title=title, caption=caption), encoding="utf-8")
+
+
+def _xml(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;")
 
 
 def _buckets(scores: list[float]) -> list[int]:
@@ -27,7 +46,7 @@ def _buckets(scores: list[float]) -> list[int]:
     return buckets
 
 
-def _svg(buckets: list[int], counts: dict) -> str:
+def _svg(buckets: list[int], counts: dict, *, title: str, caption: str = "") -> str:
     width, height = 880, 420
     left, right, top, bottom = 56, 24, 78, 64
     plot_w = width - left - right
@@ -39,9 +58,12 @@ def _svg(buckets: list[int], counts: dict) -> str:
         f'viewBox="0 0 {width} {height}">',
         '<rect width="100%" height="100%" fill="#fffdf8"/>',
         '<text x="56" y="32" font-family="system-ui,sans-serif" font-size="18" fill="#1c1915">',
-        "ToolStrike risk-score distribution</text>",
+        f"{_xml(title)}</text>",
         '<text x="56" y="54" font-family="system-ui,sans-serif" font-size="13" fill="#6b6258">',
-        f'{counts["paths_total"]} paths · {counts["paths_red"]} red '
+        (
+            (caption + " · ") if caption else ""
+        )
+        + f'{counts["paths_total"]} paths · {counts["paths_red"]} red '
         f'(≥ {RED_THRESHOLD}) · {counts["paths_amber"]} amber · {counts["paths_grey"]} grey',
         "</text>",
     ]

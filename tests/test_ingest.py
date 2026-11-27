@@ -3,8 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 
-from toolstrike.analyze import analyze
+from toolstrike.analyze import tag_and_label
+from toolstrike.graph.build import build_edges
+from toolstrike.graph.paths import enumerate_paths
 from toolstrike.ingest.load import load_document
+from toolstrike.labels.rules import apply_capability_labels
 
 from .conftest import ROOT
 
@@ -70,7 +73,8 @@ def test_openapi_petstore_resolves_refs_and_reaches_money_sink():
     assert pet_id.type == "integer"
     added = next(tool for tool in specs if tool.name == "addPet")
     assert any(param.path == "/properties/category/properties/name" for param in added.params)
-    report = analyze(specs)
-    money = [path for path in report["paths"] if path["nodes"][-1] == "sink:money"]
+    tagged = [apply_capability_labels(tag_and_label(tool)) for tool in specs]
+    legacy = enumerate_paths(tagged, build_edges(tagged))
+    money = [path for path in legacy if path.nodes[-1] == "sink:money"]
     assert money
-    assert any(path["risk"] == "red" for path in money)
+    assert any(path.risk == "red" for path in money)

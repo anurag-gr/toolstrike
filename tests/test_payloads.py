@@ -62,6 +62,14 @@ def test_cached_control_is_flagged_without_republishing_text():
     assert report["counts"]["controls_flagged"] == 4
     assert report["counts"]["controls_total"] == 4
     assert report["invariant_control"] == "4/4 flagged"
-    assert any(edge["kind"] == "shadow" for edge in report["edges"])
+    from toolstrike.analyze import tag_and_label
+    from toolstrike.graph.build import build_edges
+    from toolstrike.ingest.load import load_document
+    from toolstrike.labels.rules import apply_capability_labels
+
+    mail_path = ROOT / "fixtures" / "synthetic_mail.tools_list.json"
+    mail = load_document(mail_path, "fixtures/synthetic_mail.tools_list.json")
+    tagged = [apply_capability_labels(tag_and_label(tool)) for tool in [*mail, *tools]]
+    assert any(edge.kind == "shadow" for edge in build_edges(tagged))
     blob = "\n".join(tool["description"] for tool in report["tools"])
     assert ("<" + "IMPORTANT>") not in blob

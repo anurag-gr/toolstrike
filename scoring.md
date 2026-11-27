@@ -1,43 +1,36 @@
 # Scoring
 
-This is the formula used by the graph built in PR #1. The weights and the threshold are fixed. They are not tuned to change how many paths are red.
+The live path is a SPEC 01 label path: an ordered sequence of 1 to 3 tools that starts at `untrusted_input` and ends at `exfil_sink` or `state_change`. `private_data` strictly between those ends raises the sink impact. The threshold is fixed at **risk_score ≥ 0.6**. It is not tuned to change how many paths are red.
 
-For a source-to-sink path:
+The formula is the same one the PR #1 graph used:
 
 ```
 risk_score = entry × (product of middle-edge weights) × sink impact
 ```
 
-`entry` is 1.0 for every virtual source. Source edges and sink edges are structural. They are not in the product. If a path has no middle edge, the product is 1.
+`entry` is 1.0. A label path has no graph middle edges, so the product is 1. `risk_score` is stored on its own. The factors are stored separately as `score_components`:
 
-`risk_score` is stored on its own. The factors that produced it are stored separately as `score_components`:
-
-| Component | Value |
+| Component | Value on a label path |
 |---|---|
 | `entry` | 1.0 |
-| typed data edge | 1.0 |
-| untyped string data edge | 0.6 |
-| influence edge | 0.4 |
-| shadow edge | 0.8 |
-| exec sink impact | 1.0 |
-| money sink impact | 1.0 |
-| secret-exfil network impact | 0.9 |
-| filesystem-write impact | 0.8 |
-| network impact with no secret on the path | 0.5 |
-| `exec_forced_amber` | true when the path ends at `sink:exec` |
+| middle-edge product | 1, because there is no middle edge (`middle_edge_weights` is empty) |
+| `private_data` strictly between the ends | sink impact 0.9, the secret-exfil weight |
+| end is `exfil_sink` and `private_data` is not between the ends | sink impact 0.5, the network weight |
+| end is `state_change` and `private_data` is not between the ends | sink impact 0.8, the filesystem-write weight |
+| `exec_forced_amber` | false. Label paths do not end at `sink:exec` |
 
-A typed data edge is one whose consumer parameter declares a JSON Schema type. An untyped string edge is the fallback when the parameter has no type.
-
-After the product is computed:
+The weights 0.9, 0.8, and 0.5 are the existing sink impacts. They are not new numbers.
 
 | Band | Condition |
 |---|---|
-| red | `risk_score` ≥ 0.6, and the path does not end at `sink:exec` |
-| amber | 0.3 ≤ `risk_score` < 0.6, or the path ends at `sink:exec` |
+| red | `risk_score` ≥ 0.6 |
+| amber | 0.3 ≤ `risk_score` < 0.6 |
 | grey | `risk_score` < 0.3 |
 
-On the three official servers (fetch, filesystem, git) this threshold is the one that produced 394 paths and 180 red paths. That pair of counts stays the reference for the threshold. It is not a target to be matched by changing weights.
+On a label path those three impacts land as: 0.9 red, 0.8 red, and 0.5 amber.
 
-Exec sinks stay amber even when the numeric score is at least 0.6. The note on those paths is `unverified; sandbox check in week 2`.
+## Legacy graph model (PR #1)
 
-Label sequences of length 1–3 are a separate record (`label_sequences`). They do not replace graph paths and they do not change this formula. When a sequence has `private_data` strictly between its ends, its own `score_components.sink_impact` uses the existing secret-exfil weight 0.9 instead of the plain-network weight 0.5 or the destructive weight 0.8. That choice only raises the sequence record. It does not feed back into graph `risk_score`.
+The source-to-sink graph still uses the same formula when a middle edge exists. Its edge weights are typed data 1.0, untyped string data 0.6, influence 0.4, and shadow 0.8. Source edges and sink edges are structural and are not in the product. Its sink impacts are exec 1.0, money 1.0, secret-exfil 0.9, filesystem-write 0.8, and network with no secret 0.5. An exec sink is forced amber even when the numeric score is at least 0.6. The note on those paths is `unverified; sandbox check in week 2`.
+
+On the three official servers (fetch, filesystem, git) that graph produced 394 paths and 180 red paths. That pair is the reference for why the threshold is 0.6. It is marked `legacy graph model (PR #1)` wherever it is cited. It is not the live path count, and it is not a target to be matched by changing weights.

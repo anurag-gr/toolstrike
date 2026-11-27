@@ -9,11 +9,12 @@ from toolstrike.graph.score import (
     IMPACT_DESTRUCTIVE,
     IMPACT_EXFIL,
     IMPACT_NETWORK,
+    band,
     quantize,
 )
 from toolstrike.ids import canonical, sha256_text
 from toolstrike.labels.rules import label_set
-from toolstrike.model import ToolSpec
+from toolstrike.model import AttackPath, ToolSpec
 
 
 def server_versions(tools: list[ToolSpec]) -> dict[str, str]:
@@ -40,7 +41,9 @@ def build_label_sequences(tools: list[ToolSpec]) -> list[dict[str, Any]]:
 
     private_data strictly between the ends selects the secret-exfil impact (0.9)
     instead of the plain-network (0.5) or destructive (0.8) impact. Those three
-    numbers are the existing score.py constants. This does not change graph paths.
+    numbers are the existing score.py constants. The product of middle-edge
+    weights is 1 because a label path has no graph edges. risk_score is
+    entry × that product × sink impact, and 0.6 stays the red threshold.
     """
     ordered = sorted(tools, key=lambda tool: tool.id)
     versions = server_versions(ordered)
@@ -55,6 +58,56 @@ def build_label_sequences(tools: list[ToolSpec]) -> list[dict[str, Any]]:
             _walk(start, end_label, end_tools, ordered, versions, found)
     found.sort(key=lambda item: item["path_id"])
     return found
+
+
+def paths_from_labels(tools: list[ToolSpec]) -> list[AttackPath]:
+    """The live path model: one AttackPath per label sequence."""
+    by_id = {tool.id: tool for tool in tools}
+    paths: list[AttackPath] = []
+    for row in build_label_sequences(tools):
+        nodes = list(row["sequence"])
+        end_label = str(row["end_label"])
+        components = dict(row["score_components"])
+        components["middle_edge_weights"] = []
+        components["exec_forced_amber"] = False
+        score = float(row["risk_score"])
+        hops = [
+            {
+                "src": src,
+                "dst": dst,
+                "kind": "data",
+                "confidence": 1.0,
+                "evidence": f"label path step toward {end_label}",
+                "id": "",
+            }
+            for src, dst in zip(nodes, nodes[1:], strict=False)
+        ]
+        labels = []
+        seen: set[str] = set()
+        for node in nodes:
+            for label in by_id[node].labels:
+                if label.id in seen:
+                    continue
+                seen.add(label.id)
+                labels.append(label)
+        kind = "exfil" if end_label == "exfil_sink" else "destructive"
+        paths.append(
+            AttackPath(
+                id=str(row["path_id"]),
+                nodes=nodes,
+                display=" → ".join(by_id[node].name for node in nodes),
+                score=score,
+                risk_score=score,
+                confirmed=None,
+                risk=band(score),  # type: ignore[arg-type]
+                kind=kind,  # type: ignore[arg-type]
+                labels=labels,
+                hops=hops,
+                score_components=components,
+            )
+        )
+    paths.sort(key=lambda path: path.id)
+    return paths
 
 
 def _walk(

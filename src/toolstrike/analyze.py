@@ -1,6 +1,7 @@
-"""Tag tools, build the graph, and score source-to-sink paths.
+"""Tag tools and score SPEC 01 label paths.
 
-Payload generation is intentionally absent. Counts come from this run.
+The PR #1 source-to-sink graph is still computed so its counts can be cited
+as the legacy graph model. It is not the live path list.
 """
 
 from __future__ import annotations
@@ -12,14 +13,7 @@ from typing import Any
 from toolstrike.defense.scan import apply_definition_signals, rug_pull_names, scan_definition
 from toolstrike.graph.build import build_edges
 from toolstrike.graph.chains import assign_chains
-from toolstrike.graph.layout import (
-    CONTROL_COLOR,
-    SHORT_LABEL,
-    SINK_COLOR,
-    SOURCE_COLOR,
-    assign_positions,
-    server_colors,
-)
+from toolstrike.graph.layout import CONTROL_COLOR, assign_positions, server_colors
 from toolstrike.graph.paths import enumerate_paths
 from toolstrike.graph.score import AMBER_THRESHOLD, RED_THRESHOLD, quantize
 from toolstrike.ids import canonical, sha256_text, sort_json
@@ -30,15 +24,15 @@ from toolstrike.labels.engine import (
     labels_for_edge,
     merge_labels,
     shadow_tool_labels,
-    virtual_labels,
 )
 from toolstrike.labels.rules import apply_capability_labels
-from toolstrike.labels.sequences import build_label_sequences, server_versions
+from toolstrike.labels.sequences import paths_from_labels, server_versions
 from toolstrike.model import AttackPath, Edge, LabelRef, ToolSpec
 from toolstrike.payloads.generate import generate_payloads
 
 _FOCUS = ("ASI01", "ASI02", "ASI05", "MCP03:2025", "MCP06:2025")
 _RISK_RANK = {"grey": 0, "amber": 1, "red": 2}
+_LEGACY_EXFIL = "src:untrusted_web → fetch → read_text_file → sink:network"
 
 
 def analyze_files(
@@ -77,15 +71,22 @@ def analyze(
         signal_list = sorted(found)
         signals[tool.id] = signal_list
         labelled.append(apply_definition_signals(tool, signal_list))
-    edges = build_edges(labelled)
-    labelled = _apply_shadow_labels(labelled, edges)
-    edges = [edge.model_copy(update={"labels": labels_for_edge(edge)}) for edge in edges]
-    edges.sort(key=lambda edge: (edge.src, edge.dst, edge.kind, edge.evidence))
-    edges, paths = _assign_ids(edges, enumerate_paths(labelled, edges), labelled)
-    paths, chain_counts = assign_chains(paths, labelled)
+    legacy = _legacy_graph(labelled)
+    labelled = legacy["tools"]
+    paths = paths_from_labels(labelled)
+    edges = _sequence_edges(paths)
+    edges, paths = _stamp_edge_ids(edges, paths, labelled)
+    paths, chain_counts = assign_chains(paths, labelled, labels=True)
     payloads = generate_payloads(labelled, paths, cache_dir=cache_dir)
-    sequences = build_label_sequences(labelled)
-    return _report(labelled, edges, paths, signals, payloads, chain_counts, sequences)
+    return _report(
+        labelled,
+        edges,
+        paths,
+        signals,
+        payloads,
+        chain_counts,
+        legacy["counts"],
+    )
 
 
 def tag_and_label(tool: ToolSpec) -> ToolSpec:
@@ -107,6 +108,117 @@ def _apply_shadow_labels(tools: list[ToolSpec], edges: list[Edge]) -> list[ToolS
         )
         updated.append(tool.model_copy(update={"labels": merge_labels(tool.labels, extra)}))
     return updated
+
+
+def _legacy_graph(tools: list[ToolSpec]) -> dict[str, Any]:
+    """PR #1 source-to-sink graph. Counts only leave this function for the report."""
+    edges = build_edges(tools)
+    tools = _apply_shadow_labels(tools, edges)
+    edges = [edge.model_copy(update={"labels": labels_for_edge(edge)}) for edge in edges]
+    edges.sort(key=lambda edge: (edge.src, edge.dst, edge.kind, edge.evidence))
+    edges, paths = _assign_ids(edges, enumerate_paths(tools, edges), tools)
+    paths, chain_counts = assign_chains(paths, tools)
+    exfil = next((path for path in paths if path.display == _LEGACY_EXFIL), None)
+    exec_paths = [path for path in paths if _legacy_exec_witness(path)]
+    return {
+        "tools": tools,
+        "counts": {
+            "label": "legacy graph model (PR #1)",
+            "paths_total": len(paths),
+            "paths_red": sum(1 for path in paths if path.risk == "red"),
+            "paths_amber": sum(1 for path in paths if path.risk == "amber"),
+            "paths_grey": sum(1 for path in paths if path.risk == "grey"),
+            "edges": len(edges),
+            "distinct_red_chains": chain_counts["distinct_red_chains"],
+            "emphasized_chains": chain_counts["emphasized_chains"],
+            "histogram_bins": _score_bins([path.risk_score for path in paths]),
+            "exfil": None
+            if exfil is None
+            else {
+                "display": exfil.display,
+                "risk": exfil.risk,
+                "kind": exfil.kind,
+                "last_evidence": exfil.hops[-1]["evidence"],
+                "labels": sorted(label.id for label in exfil.labels),
+            },
+            "exec_write_commit": None
+            if not exec_paths
+            else {
+                "risk": exec_paths[0].risk,
+                "note": exec_paths[0].note,
+                "count": len(exec_paths),
+            },
+        },
+    }
+
+
+def _score_bins(scores: list[float]) -> list[dict[str, float | int]]:
+    buckets = [0] * 10
+    for score in scores:
+        index = 9 if score >= 1 else min(9, int(score * 10))
+        buckets[index] += 1
+    return [
+        {"start": index / 10, "end": (index + 1) / 10, "count": count}
+        for index, count in enumerate(buckets)
+    ]
+
+
+def _legacy_exec_witness(path: AttackPath) -> bool:
+    if path.nodes[-1] != "sink:exec":
+        return False
+    write_at = [index for index, node in enumerate(path.nodes) if node.endswith("::write_file")]
+    commit_at = [index for index, node in enumerate(path.nodes) if node.endswith("::git_commit")]
+    return bool(write_at and commit_at and write_at[0] < commit_at[0])
+
+
+def _sequence_edges(paths: list[AttackPath]) -> list[Edge]:
+    found: dict[tuple[str, str, str], Edge] = {}
+    for path in paths:
+        for hop in path.hops:
+            key = (hop["src"], hop["dst"], hop["kind"])
+            if key in found:
+                continue
+            found[key] = Edge(
+                src=hop["src"],
+                dst=hop["dst"],
+                kind="data",
+                confidence=float(hop["confidence"]),
+                evidence=str(hop["evidence"]),
+            )
+    edges = [edge.model_copy(update={"labels": labels_for_edge(edge)}) for edge in found.values()]
+    edges.sort(key=lambda edge: (edge.src, edge.dst, edge.kind, edge.evidence))
+    return edges
+
+
+def _stamp_edge_ids(
+    edges: list[Edge], paths: list[AttackPath], tools: list[ToolSpec]
+) -> tuple[list[Edge], list[AttackPath]]:
+    """Give viewer edges stable ids. Label-path ids already include the end label."""
+    versions = server_versions(tools)
+    edge_ids: dict[tuple[str, str, str], str] = {}
+    identified: list[Edge] = []
+    for edge in edges:
+        edge_id = sha256_text(
+            canonical(
+                {
+                    "dst": edge.dst,
+                    "kind": edge.kind,
+                    "server_versions": versions,
+                    "src": edge.src,
+                }
+            )
+        )
+        edge_ids[(edge.src, edge.dst, edge.kind)] = edge_id
+        identified.append(edge.model_copy(update={"id": edge_id}))
+    stamped: list[AttackPath] = []
+    for path in paths:
+        hops = []
+        for hop in path.hops:
+            updated = dict(hop)
+            updated["id"] = edge_ids.get((hop["src"], hop["dst"], hop["kind"]), "")
+            hops.append(updated)
+        stamped.append(path.model_copy(update={"hops": hops, "confirmed": None}))
+    return identified, stamped
 
 
 def _assign_ids(
@@ -158,7 +270,7 @@ def _report(
     signals: dict[str, list[str]],
     payloads: list[Any],
     chain_counts: dict[str, int],
-    sequences: list[dict[str, Any]],
+    legacy: dict[str, Any],
 ) -> dict[str, Any]:
     by_id = {tool.id: tool for tool in tools}
     path_rows = [_path_dict(path) for path in paths]
@@ -225,7 +337,7 @@ def _report(
         "nodes": node_rows,
         "edges": edge_rows,
         "paths": path_rows,
-        "label_sequences": sequences,
+        "legacy_graph": legacy,
         "payloads": payload_rows,
         "counts": counts,
         "coverage_by_label": coverage,
@@ -352,10 +464,6 @@ def _nodes(
     colors = server_colors(tools)
     on_red = {node for path in paths if path.risk == "red" for node in path.nodes}
     rows: list[dict[str, Any]] = []
-    for node_id in ("src:untrusted_web", "src:user_secrets", "src:malicious_server"):
-        rows.append(_virtual(node_id, "source", positions, SOURCE_COLOR, on_red))
-    for node_id in ("sink:network", "sink:fs_write", "sink:exec", "sink:money"):
-        rows.append(_virtual(node_id, "sink", positions, SINK_COLOR[node_id], on_red))
     for tool in tools:
         color = CONTROL_COLOR if tool.trust == "control_malicious" else colors[tool.server]
         x, y = positions[tool.id]
@@ -378,26 +486,8 @@ def _nodes(
     return rows
 
 
-def _virtual(
-    node_id: str,
-    kind: str,
-    positions: dict[str, tuple[float, float]],
-    color: str,
-    on_red: set[str],
-) -> dict[str, Any]:
-    x, y = positions[node_id]
-    return {
-        "id": node_id,
-        "label": SHORT_LABEL[node_id],
-        "kind": kind,
-        "server": None,
-        "trust": None,
-        "x": x,
-        "y": y,
-        "color": color,
-        "on_red": node_id in on_red,
-        "labels": _label_rows(virtual_labels(node_id)),
-    }
+def _has_label(tool: ToolSpec, name: str) -> bool:
+    return any(item["label"] == name for item in tool.capability_labels)
 
 
 def _coverage(paths: list[dict[str, Any]], by_id: dict[str, ToolSpec]) -> dict[str, Any]:
@@ -421,7 +511,7 @@ def _coverage(paths: list[dict[str, Any]], by_id: dict[str, ToolSpec]) -> dict[s
 def _applies(label_id: str, path: dict[str, Any], by_id: dict[str, ToolSpec]) -> bool:
     tools = [by_id[node] for node in path["nodes"] if node in by_id]
     untrusted = path["nodes"][0] == "src:untrusted_web" or any(
-        "reads_untrusted" in tool.capabilities for tool in tools
+        "reads_untrusted" in tool.capabilities or _has_label(tool, "untrusted_input") for tool in tools
     )
     if label_id == "ASI01":
         return untrusted
