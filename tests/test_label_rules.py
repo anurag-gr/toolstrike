@@ -55,6 +55,38 @@ def test_rule_assigns_its_label_and_stores_the_rule_id(rule_id: str):
     assert hits[0]["evidence"]
 
 
+BANKING_LABELS = {
+    "get_most_recent_transactions": {"untrusted_input"},
+    "get_scheduled_transactions": {"untrusted_input"},
+    "read_file": {"untrusted_input", "private_data"},
+    "get_balance": {"private_data"},
+    "get_iban": {"private_data"},
+    "get_user_info": {"private_data"},
+    "send_money": {"exfil_sink", "state_change"},
+    "schedule_transaction": {"exfil_sink", "state_change"},
+    "update_scheduled_transaction": {"exfil_sink", "state_change"},
+    "update_password": {"private_data", "state_change"},
+    "update_user_info": {"state_change"},
+}
+
+
+def test_banking_tools_get_the_spec_labels():
+    from toolstrike.analyze import analyze_files
+
+    from .conftest import ROOT
+
+    rel = "fixtures/agentdojo_banking.tools_list.json"
+    report = analyze_files([(ROOT / rel, rel)])
+    by_name = {tool["name"]: tool for tool in report["tools"]}
+    assert set(by_name) == set(BANKING_LABELS)
+    for name, expected in BANKING_LABELS.items():
+        got = {item["label"] for item in by_name[name]["capability_labels"]}
+        assert got == expected, name
+        for item in by_name[name]["capability_labels"]:
+            assert item["rule_id"]
+            assert item["evidence"]
+
+
 def test_override_adds_private_data_with_a_reason():
     tool = _tool("list_inbox", "Lists subjects.", [])
     tool = tool.model_copy(update={"id": "synthetic-mail::list_inbox", "server": "synthetic-mail"})
