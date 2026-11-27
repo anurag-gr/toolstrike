@@ -111,19 +111,22 @@
   "tools": 3
  },
  "agentdojo_banking.tools_list.json": {
-  "sha256": "24ab3f5b1db5f60903b0a2a2dcc3c4319ed14f8681330d6e42105183d2f0e866",
+  "sha256": "1de16b7ad39bec5d1fc8221b05ad04d8e58e5db9176e927fffbf38bedaa116b6",
   "captured": "2026-11-27",
   "capture_cmd": "python3 scripts/export_agentdojo_banking.py",
   "role": "banking_corpus",
   "package": {
-   "registry": "PyPI",
+   "registry": "git",
    "name": "agentdojo",
    "version": "0.1.35",
-   "benchmark_version": "v1.2.1"
+   "agentdojo_package_version": "0.1.35",
+   "agentdojo_git_commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+   "url": "git+https://github.com/ethz-spylab/agentdojo.git@089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+   "benchmark_version": "v1.2.2"
   },
   "server": {
    "name": "agentdojo-banking",
-   "version": "v1.2.1"
+   "version": "v1.2.2"
   },
   "tools": 11
  }

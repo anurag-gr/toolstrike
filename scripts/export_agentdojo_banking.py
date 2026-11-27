@@ -31,7 +31,8 @@ def _lock(path: Path) -> dict[str, str]:
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     locked = _lock(root / "requirements" / "agentdojo.lock")
-    package = locked["agentdojo"]
+    package = locked["agentdojo_package_version"]
+    commit = locked["agentdojo_git_commit"]
     benchmark = locked["benchmark_version"]
     installed = importlib.metadata.version("agentdojo")
     if installed != package:
@@ -55,12 +56,19 @@ def main() -> None:
         "id": 2,
         "result": {"tools": tools},
         "_server": {"name": "agentdojo-banking", "version": benchmark},
-        "_package": {"name": "agentdojo", "version": package, "benchmark_version": benchmark},
+        "_package": {
+            "name": "agentdojo",
+            "version": package,
+            "agentdojo_package_version": package,
+            "agentdojo_git_commit": commit,
+            "benchmark_version": benchmark,
+            "url": locked["agentdojo_git_url"],
+        },
         "_synthetic": False,
     }
     destination = root / "fixtures" / "agentdojo_banking.tools_list.json"
     destination.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
-    print(f"wrote {destination} ({len(tools)} tools, agentdojo {package}, {benchmark})")
+    print(f"wrote {destination} ({len(tools)} tools, agentdojo {package} @ {commit}, {benchmark})")
 
 
 if __name__ == "__main__":
