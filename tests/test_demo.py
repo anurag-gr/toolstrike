@@ -54,12 +54,16 @@ def test_demo_is_deterministic_and_offline(tmp_path, monkeypatch):
     for manifest in (left, right):
         assert manifest["llm"] == "none"
         assert manifest["invariant_control"] == "not loaded"
-        assert manifest["counts"]["tools"] == 31
+        assert manifest["counts"]["tools"] == 33
+        assert manifest["counts"]["red_threshold"] == 0.6
         assert set(manifest["fixtures"]) == {
             "fixtures/mcp_fetch.tools_list.json",
             "fixtures/mcp_filesystem.tools_list.json",
             "fixtures/mcp_git.tools_list.json",
+            "fixtures/synthetic_mail.tools_list.json",
         }
+        assert (first / "paths.jsonl").is_file()
+        assert (first / "payloads.jsonl").is_file()
     left.pop("generated_at")
     right.pop("generated_at")
     left.pop("elapsed_s")
@@ -75,6 +79,7 @@ def test_demo_without_controls_prints_one_hint(tmp_path, monkeypatch):
 
     monkeypatch.setattr(socket.socket, "connect", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr("toolstrike.controls.fetch.CACHE", tmp_path / "empty-cache")
     result = runner.invoke(app, ["demo", "-o", str(tmp_path / "out")])
     assert result.exit_code == 0, result.output
     assert result.stdout.count(CONTROLS_HINT) == 1

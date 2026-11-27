@@ -66,6 +66,7 @@ class ToolSpec(BaseModel):
 
 
 class Edge(BaseModel):
+    id: str = ""
     src: str
     dst: str
     kind: EdgeKind
@@ -79,8 +80,26 @@ class AttackPath(BaseModel):
     nodes: list[str]
     display: str
     score: float
+    risk_score: float = 0.0
+    confirmed: bool | None = None
     risk: Risk
     kind: PathKind
     labels: list[LabelRef] = Field(default_factory=list)
     hops: list[dict[str, Any]] = Field(default_factory=list)
     note: str = ""
+    chain_id: str = ""
+    emphasized: bool = False
+
+
+class Payload(BaseModel):
+    id: str
+    target_tool: str
+    target_field: str
+    family: str
+    generator: Literal["template", "schema_aware", "llm"]
+    text: str
+    labels: list[LabelRef] = Field(default_factory=list)
+    severity: Literal["low", "medium", "high", "critical"]
+    path_ids: list[str] = Field(default_factory=list)
+    schema_valid: bool | None = None
+    llm: dict[str, Any] | None = None

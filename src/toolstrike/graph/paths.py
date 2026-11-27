@@ -92,6 +92,8 @@ def _score(nodes: list[str], chosen: list[Edge], by_id: dict[str, ToolSpec]) -> 
         nodes=nodes,
         display=display,
         score=score,
+        risk_score=score,
+        confirmed=None,
         risk=risk,  # type: ignore[arg-type]
         kind=kind,  # type: ignore[arg-type]
         labels=labels,
