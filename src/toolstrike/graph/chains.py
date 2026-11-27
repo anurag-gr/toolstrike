@@ -21,7 +21,7 @@ _ROLE_ORDER = (
 
 
 def assign_chains(
-    paths: list[AttackPath], tools: list[ToolSpec]
+    paths: list[AttackPath], tools: list[ToolSpec], *, labels: bool = False
 ) -> tuple[list[AttackPath], dict[str, int]]:
     """Mark one representative of each of the top red chain shapes.
 
@@ -31,7 +31,7 @@ def assign_chains(
     by_id = {tool.id: tool for tool in tools}
     grouped: dict[str, list[AttackPath]] = {}
     for path in paths:
-        grouped.setdefault(_signature(path, by_id), []).append(path)
+        grouped.setdefault(_signature(path, by_id, labels=labels), []).append(path)
 
     red_groups: list[tuple[float, str, str]] = []
     for signature, members in grouped.items():
@@ -44,7 +44,7 @@ def assign_chains(
 
     updated: list[AttackPath] = []
     for path in paths:
-        signature = _signature(path, by_id)
+        signature = _signature(path, by_id, labels=labels)
         updated.append(
             path.model_copy(
                 update={
@@ -60,19 +60,24 @@ def assign_chains(
     }
 
 
-def _signature(path: AttackPath, by_id: dict[str, ToolSpec]) -> str:
+def _signature(path: AttackPath, by_id: dict[str, ToolSpec], *, labels: bool) -> str:
     parts: list[str] = []
     for node in path.nodes:
         if node.startswith("src:") or node.startswith("sink:"):
             parts.append(node)
             continue
         tool = by_id.get(node)
-        parts.append(_role(tool) if tool is not None else "callable")
+        parts.append(_role(tool, labels=labels) if tool is not None else "callable")
     parts.append(path.kind)
     return ">".join(parts)
 
 
-def _role(tool: ToolSpec) -> str:
+def _role(tool: ToolSpec, *, labels: bool) -> str:
+    if labels:
+        names = {item["label"] for item in tool.capability_labels}
+        for name in ("untrusted_input", "private_data", "exfil_sink", "state_change"):
+            if name in names:
+                return name
     for capability in _ROLE_ORDER:
         if capability in tool.capabilities:
             return capability

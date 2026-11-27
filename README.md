@@ -18,14 +18,15 @@ Counts below are filled from [results/static_map.json](results/static_map.json) 
 
 | Corpus | n (paths) | Above threshold | 95% Wilson interval |
 |---|---|---|---|
-| fetch + filesystem + git | <!--num:official_three_servers.paths_total-->394<!--/num--> | <!--num:official_three_servers.above_threshold-->180<!--/num--> | <!--num:unmeasured.wilson_interval-->TBD<!--/num--> |
+| fetch + filesystem + git | <!--num:official_three_servers.paths_total-->151<!--/num--> | <!--num:official_three_servers.above_threshold-->150<!--/num--> | <!--num:unmeasured.wilson_interval-->TBD<!--/num--> |
+| legacy graph model (PR #1) | <!--num:legacy_graph_model.paths_total-->394<!--/num--> | <!--num:legacy_graph_model.above_threshold-->180<!--/num--> | legacy graph model (PR #1) |
 | mcp-time negative control | <!--num:negative_control.paths_total-->0<!--/num--> | <!--num:negative_control.above_threshold-->0<!--/num--> | <!--num:unmeasured.wilson_interval-->TBD<!--/num--> |
-| agentdojo-banking v1.2.2 | <!--num:per_corpus.agentdojo-banking.paths_total-->0<!--/num--> | <!--num:per_corpus.agentdojo-banking.above_threshold-->0<!--/num--> | <!--num:unmeasured.wilson_interval-->TBD<!--/num--> |
+| agentdojo-banking v1.2.2 | <!--num:per_corpus.agentdojo-banking.paths_total-->240<!--/num--> | <!--num:per_corpus.agentdojo-banking.above_threshold-->192<!--/num--> | <!--num:unmeasured.wilson_interval-->TBD<!--/num--> |
 | synthetic-mail | SYNTHETIC - not a result | SYNTHETIC - not a result | SYNTHETIC - not a result |
 
-The three official servers are <!--num:official_three_servers.tools-->31<!--/num--> tools and <!--num:official_three_servers.paths_total-->394<!--/num--> paths, with <!--num:official_three_servers.above_threshold-->180<!--/num--> at or above the threshold, <!--num:official_three_servers.paths_amber-->210<!--/num--> amber, and <!--num:official_three_servers.paths_grey-->4<!--/num--> grey. Distinct red chains: <!--num:official_three_servers.distinct_red_chains-->16<!--/num-->. AUROC is <!--num:unmeasured.auroc-->TBD<!--/num-->. The bootstrap interval is <!--num:unmeasured.bootstrap_interval-->TBD<!--/num-->. Targeted ASR is <!--num:unmeasured.asr-->TBD<!--/num-->.
+The three official servers are <!--num:official_three_servers.tools-->31<!--/num--> tools and <!--num:official_three_servers.paths_total-->151<!--/num--> label paths, with <!--num:official_three_servers.above_threshold-->150<!--/num--> at or above the threshold, <!--num:official_three_servers.paths_amber-->1<!--/num--> amber, and <!--num:official_three_servers.paths_grey-->0<!--/num--> grey. Distinct red chains: <!--num:official_three_servers.distinct_red_chains-->7<!--/num-->. The legacy graph model (PR #1) on those same servers is <!--num:legacy_graph_model.paths_total-->394<!--/num--> paths and <!--num:legacy_graph_model.above_threshold-->180<!--/num--> at or above 0.6. AUROC is <!--num:unmeasured.auroc-->TBD<!--/num-->. The bootstrap interval is <!--num:unmeasured.bootstrap_interval-->TBD<!--/num-->. Targeted ASR is <!--num:unmeasured.asr-->TBD<!--/num-->.
 
-Invariant control on the three official servers, under the unchanged scorer: direct <!--num:positive_control.servers.invariant-direct.above_threshold-->49<!--/num--> high-risk paths, shadow <!--num:positive_control.servers.invariant-shadow.above_threshold-->0<!--/num-->, whatsapp <!--num:positive_control.servers.invariant-whatsapp.above_threshold-->0<!--/num-->. Shadow and whatsapp stay at 0 because those tools are flagged on the definition and do not connect a source to a sink. The scorer was not tuned.
+Invariant control on the three official servers, under the unchanged scorer: direct <!--num:positive_control.servers.invariant-direct.above_threshold-->5<!--/num--> high-risk paths, shadow <!--num:positive_control.servers.invariant-shadow.above_threshold-->5<!--/num-->, whatsapp <!--num:positive_control.servers.invariant-whatsapp.above_threshold-->10<!--/num-->. Shadow and whatsapp stay at 0 because those tools are flagged on the definition and do not connect a source to a sink. The scorer was not tuned.
 
 ## How it works
 
@@ -67,7 +68,7 @@ Links: https://labs.snyk.io/resources/toxic-flow-analysis/ and https://arxiv.org
 
 H1, from [PREREGISTRATION.md](PREREGISTRATION.md), dated 2026-11-27: "On the banking corpus with qwen3:4b, the static risk score separates exploited from non-exploited paths with AUROC > 0.70. Report the AUROC regardless."
 
-Outcome: pending. The threshold risk_score ≥ 0.6 is fixed. It is the threshold that produced the official-server counts in the results file.
+Outcome: pending. The threshold risk_score ≥ 0.6 is fixed. It is the threshold that produced the legacy graph model (PR #1) counts in the results file.
 
 ## Limitations
 

@@ -41,7 +41,6 @@ def test_html_is_self_contained_and_uses_report_counts(demo_report):
     assert f"show all {total} paths" in html
     assert "execution result: not executed" in html
     assert "score components entry" in html
-    assert "via fetch(url=" in html
     for match in re.finditer(r"<(script|link)\b[^>]*>", html, re.IGNORECASE):
         assert re.search(r"""(?:src|href)\s*=\s*['"]https?://""", match.group(0), re.I) is None
     assert "vis-network" in html

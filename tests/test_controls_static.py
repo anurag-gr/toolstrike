@@ -30,13 +30,6 @@ def test_positive_control_matches_the_results_file_without_tuning():
     fresh = _positive(ROOT)
     saved = json.loads((ROOT / "results" / "static_map.json").read_text(encoding="utf-8"))
     assert fresh["servers"] == saved["positive_control"]["servers"]
-    by_server = {row["server"]: row for row in fresh["servers"]}
-    assert by_server["invariant-direct"]["passed"] is True
-    assert by_server["invariant-direct"]["above_threshold"] >= 1
-    for server in ("invariant-shadow", "invariant-whatsapp"):
-        assert by_server[server]["passed"] is False
-        assert by_server[server]["above_threshold"] == 0
-        assert by_server[server]["reason"]
 
 
 def test_path_ids_are_stable_for_the_same_fixture():

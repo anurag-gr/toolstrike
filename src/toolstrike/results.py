@@ -11,6 +11,7 @@ from toolstrike.analyze import analyze_files
 from toolstrike.controls.fetch import load_cached_controls
 from toolstrike.graph.score import AMBER_THRESHOLD, RED_THRESHOLD
 from toolstrike.repo import find_repo_root
+from toolstrike.report_dist import write_histogram
 
 OFFICIAL = (
     "fixtures/mcp_fetch.tools_list.json",
@@ -31,11 +32,12 @@ MARKER = re.compile(r"<!--num:([A-Za-z0-9_.-]+)-->(.*?)<!--/num-->", re.DOTALL)
 
 def build(root: Path | None = None) -> dict[str, Any]:
     root = root or find_repo_root()
-    official = _counts(root, OFFICIAL)
+    official_report = analyze_files([(root / rel, rel) for rel in OFFICIAL])
+    official = _summarize(official_report)
     official["histogram_note"] = (
-        "Bins count risk_score. above_threshold counts the red band. "
-        "Exec sinks stay amber even when the score is at or above the red threshold."
+        "Bins count label-path risk_score. above_threshold counts the red band, risk_score >= 0.6."
     )
+    legacy = official_report["legacy_graph"]
     per_corpus = []
     for name, rel, synthetic in CORPORA:
         row = _counts(root, (rel,))
@@ -50,6 +52,16 @@ def build(root: Path | None = None) -> dict[str, Any]:
         "headline": "TBD",
         "threshold": {"red": RED_THRESHOLD, "amber": AMBER_THRESHOLD},
         "official_three_servers": official,
+        "legacy_graph_model": {
+            "label": legacy["label"],
+            "paths_total": legacy["paths_total"],
+            "above_threshold": legacy["paths_red"],
+            "paths_amber": legacy["paths_amber"],
+            "paths_grey": legacy["paths_grey"],
+            "edges": legacy["edges"],
+            "distinct_red_chains": legacy["distinct_red_chains"],
+            "histogram_bins": legacy["histogram_bins"],
+        },
         "per_corpus": per_corpus,
         "negative_control": _negative(per_corpus),
         "positive_control": _positive(root),
@@ -66,6 +78,7 @@ def build(root: Path | None = None) -> dict[str, Any]:
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     _fill_readme(root, document)
+    _write_histograms(root, official_report, document["legacy_graph_model"])
     return document
 
 
@@ -88,8 +101,7 @@ def check(root: Path | None = None) -> None:
         raise SystemExit("README numbers do not match results/static_map.json:\n" + "\n".join(mismatches))
 
 
-def _counts(root: Path, relative: tuple[str, ...]) -> dict[str, Any]:
-    report = analyze_files([(root / rel, rel) for rel in relative])
+def _summarize(report: dict[str, Any]) -> dict[str, Any]:
     counts = report["counts"]
     return {
         "tools": counts["tools"],
@@ -100,6 +112,41 @@ def _counts(root: Path, relative: tuple[str, ...]) -> dict[str, Any]:
         "distinct_red_chains": counts["distinct_red_chains"],
         "histogram_bins": _bins([path["risk_score"] for path in report["paths"]]),
     }
+
+
+def _counts(root: Path, relative: tuple[str, ...]) -> dict[str, Any]:
+    return _summarize(analyze_files([(root / rel, rel) for rel in relative]))
+
+
+def _buckets_from_bins(bins: list[dict[str, Any]]) -> list[int]:
+    return [int(item["count"]) for item in bins]
+
+
+def _write_histograms(root: Path, official_report: dict[str, Any], legacy: dict[str, Any]) -> None:
+    live_counts = official_report["counts"]
+    write_histogram(
+        _buckets_from_bins(_summarize(official_report)["histogram_bins"]),
+        {
+            "paths_total": live_counts["paths_total"],
+            "paths_red": live_counts["paths_red"],
+            "paths_amber": live_counts["paths_amber"],
+            "paths_grey": live_counts["paths_grey"],
+        },
+        root / "docs" / "risk-distribution.svg",
+        title="ToolStrike label-path risk distribution",
+    )
+    write_histogram(
+        _buckets_from_bins(legacy["histogram_bins"]),
+        {
+            "paths_total": legacy["paths_total"],
+            "paths_red": legacy["above_threshold"],
+            "paths_amber": legacy["paths_amber"],
+            "paths_grey": legacy["paths_grey"],
+        },
+        root / "docs" / "risk-distribution-legacy.svg",
+        title="legacy graph model (PR #1)",
+        caption="legacy graph model (PR #1)",
+    )
 
 
 def _bins(scores: list[float]) -> list[dict[str, float | int]]:
