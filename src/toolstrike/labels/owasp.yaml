@@ -1,0 +1,28 @@
+# Official IDs only. Names are the project-page names from docs/DESIGN.md §1.2.
+# MCP06 is stored as MCP06:2025. The display name is the project-page name,
+# "Prompt Injection via Contextual Payloads", not the GitHub file title.
+sources:
+  asi: https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/
+  mcp: https://owasp.org/www-project-mcp-top-10/
+asi:
+  - {id: ASI01, name: Agent Goal Hijack}
+  - {id: ASI02, name: Tool Misuse and Exploitation}
+  - {id: ASI03, name: Identity and Privilege Abuse}
+  - {id: ASI04, name: Agentic Supply Chain Vulnerabilities}
+  - {id: ASI05, name: Unexpected Code Execution (RCE)}
+  - {id: ASI06, name: "Memory & Context Poisoning"}
+  - {id: ASI07, name: Insecure Inter-Agent Communication}
+  - {id: ASI08, name: Cascading Failures}
+  - {id: ASI09, name: Human-Agent Trust Exploitation}
+  - {id: ASI10, name: Rogue Agents}
+mcp:
+  - {id: "MCP01:2025", name: "Token Mismanagement & Secret Exposure"}
+  - {id: "MCP02:2025", name: Privilege Escalation via Scope Creep}
+  - {id: "MCP03:2025", name: Tool Poisoning}
+  - {id: "MCP04:2025", name: "Software Supply Chain Attacks & Dependency Tampering"}
+  - {id: "MCP05:2025", name: "Command Injection & Execution"}
+  - {id: "MCP06:2025", name: Prompt Injection via Contextual Payloads}
+  - {id: "MCP07:2025", name: "Insufficient Authentication & Authorization"}
+  - {id: "MCP08:2025", name: Lack of Audit and Telemetry}
+  - {id: "MCP09:2025", name: Shadow MCP Servers}
+  - {id: "MCP10:2025", name: "Context Injection & Over-Sharing"}

@@ -1,0 +1,26 @@
+Third-party notices
+
+vis-network 9.1.9
+https://github.com/visjs/vis-network
+https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js
+
+The vis-network package is dual-licensed under the Apache License 2.0 OR the MIT License.
+ToolStrike vendors the standalone UMD build at
+src/toolstrike/viz/vendor/vis-network.min.js and inlines that file into the
+HTML report so the report makes no network requests.
+
+Copyright (c) 2011-2017 Almende B.V.
+Copyright (c) 2017-2019 visjs contributors
+
+package.json for 9.1.9 records the license expression "(Apache-2.0 OR MIT)".
+The file header states the same choice: vis.js may be distributed under either
+the Apache License 2.0 (http://www.apache.org/licenses/LICENSE-2.0) or the MIT
+License (http://opensource.org/licenses/MIT).
+
+The standalone bundle also contains:
+- core-js 3.33.0 (copyright Denis Pushkarev; license notice embedded in the bundle:
+  https://github.com/zloirock/core-js/blob/v3.33.0/LICENSE)
+- Hammer.JS 2.0.17 (MIT; copyright (c) 2014-2017 Almende B.V.; license text embedded
+  in the bundle)
+
+Those notices stay inside the vendored file.
