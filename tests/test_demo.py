@@ -122,8 +122,7 @@ def test_map_and_view(tmp_path):
     assert "not executed" in html
 
 
-def test_run_and_compile_policy_are_stubs():
-    for command in ("run", "compile-policy"):
-        result = runner.invoke(app, [command])
-        assert result.exit_code != 0
-        assert result.stdout.strip() == "not implemented yet"
+def test_compile_policy_is_a_stub():
+    result = runner.invoke(app, ["compile-policy"])
+    assert result.exit_code != 0
+    assert result.stdout.strip() == "not implemented yet"

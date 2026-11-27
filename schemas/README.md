@@ -1,3 +1,3 @@
 # schemas
 
-Placeholder. agent-trace v1 will be vendored here unchanged from the Skill Packager. The files are not in this commit.
+`agent-trace-v1.json`, `agent-trace-v2.json`, and `CHANGELOG.md` are vendored unchanged from skill-guard commit `6e9a803`. ToolStrike writes agent-trace v2 and validates it with `skill_guard.trace`.
