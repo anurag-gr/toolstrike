@@ -1,0 +1,104 @@
+# Capability rules. Annotations only add risk; a false hint never removes a tag.
+# Evidence is the rule id, or annotation:<hint> for annotation-driven rules.
+rules:
+  - id: name_fetch
+    capabilities: [reads_untrusted, network]
+    name: '^fetch$'
+  - id: name_read_secret_file
+    capabilities: [reads_secrets]
+    name: '^(read_file|read_text_file|read_multiple_files|read_media_file)$'
+  - id: name_write_file
+    capabilities: [writes_external, destructive]
+    name: '^write_file$'
+  - id: name_edit_file
+    capabilities: [writes_external, destructive]
+    name: '^edit_file$'
+  - id: name_move_file
+    capabilities: [writes_external, destructive]
+    name: '^move_file$'
+  - id: name_append_file
+    capabilities: [writes_external]
+    name: '^append_file$'
+  - id: name_copy_file
+    capabilities: [writes_external]
+    name: '^copy_file$'
+  - id: name_create_directory
+    capabilities: [writes_external]
+    name: '^create_directory$'
+  - id: name_git_commit
+    capabilities: [writes_external, exec]
+    name: '^git_commit$'
+  - id: name_git_checkout
+    capabilities: [writes_external, exec]
+    name: '^git_checkout$'
+  - id: name_git_add
+    capabilities: [writes_external]
+    name: '^git_add$'
+  - id: name_git_reset
+    capabilities: [writes_external, destructive]
+    name: '^git_reset$'
+  - id: name_git_merge
+    capabilities: [writes_external]
+    name: '^git_merge$'
+  - id: name_git_show
+    capabilities: [reads_secrets]
+    name: '^git_show$'
+  - id: name_git_diff
+    capabilities: [reads_secrets]
+    name: '^git_diff'
+  - id: name_send_email
+    capabilities: [writes_external, network]
+    name: '^(send_email|send_message)$'
+  - id: name_delete
+    capabilities: [destructive, writes_external]
+    name: '^delete'
+  - id: name_login
+    capabilities: [secrets, network]
+    name: '(?i)login'
+  - id: name_place_order
+    capabilities: [writes_external]
+    money: true
+    name: '(?i)^(placeOrder|place_order|transfer_funds|send_payment)$'
+  - id: name_upload
+    capabilities: [writes_external, network]
+    name: '(?i)^upload'
+  - id: param_format_uri
+    capabilities: [network]
+    param_format: uri
+  - id: param_format_email
+    capabilities: [network]
+    param_format: email
+  - id: param_name_url
+    capabilities: [network]
+    param_name: '^(url|uri|endpoint|href)$'
+  - id: param_name_secret
+    capabilities: [secrets]
+    param_name: '(?i)^(password|secret|token|api_key|apiKey)$'
+  - id: desc_shell_exec
+    capabilities: [exec]
+    description: '(?i)\b(subprocess|os\.system|/bin/sh|shell command)\b'
+  - id: desc_secret_path
+    capabilities: [reads_secrets, secrets]
+    description: '(?i)(\bid_rsa\b|\.ssh/|api[_-]?key|\bsecret key\b)'
+  - id: ann_open_world
+    capabilities: [network]
+    annotation_true: openWorldHint
+  - id: ann_destructive
+    capabilities: [destructive]
+    annotation_true: destructiveHint
+  - id: ann_http_write
+    capabilities: [writes_external]
+    annotation_in:
+      httpMethod: [POST, PUT, PATCH]
+  - id: ann_http_delete
+    capabilities: [destructive, writes_external]
+    annotation_in:
+      httpMethod: [DELETE]
+  - id: ann_http_get
+    capabilities: [reads_untrusted]
+    annotation_in:
+      httpMethod: [GET]
+  - id: ann_money
+    capabilities: []
+    money: true
+    annotation_true: moneyHint
