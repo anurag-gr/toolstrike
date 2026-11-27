@@ -70,6 +70,30 @@ BANKING_LABELS = {
 }
 
 
+def test_agentdojo_pin_is_the_git_commit_and_benchmark_v1_2_2():
+    import hashlib
+    import json
+
+    from .conftest import ROOT
+
+    lock = (ROOT / "requirements" / "agentdojo.lock").read_text(encoding="utf-8")
+    assert "agentdojo_package_version=0.1.35" in lock
+    assert "agentdojo_git_commit=089ed468cf3ed0322acc66b0211f26d9d90dbf60" in lock
+    assert "benchmark_version=v1.2.2" in lock
+    fixture = json.loads((ROOT / "fixtures" / "agentdojo_banking.tools_list.json").read_text(encoding="utf-8"))
+    package = fixture["_package"]
+    assert package["agentdojo_package_version"] == "0.1.35"
+    assert package["agentdojo_git_commit"] == "089ed468cf3ed0322acc66b0211f26d9d90dbf60"
+    assert package["benchmark_version"] == "v1.2.2"
+    assert fixture["_server"]["version"] == "v1.2.2"
+    manifest = json.loads((ROOT / "fixtures" / "MANIFEST.json").read_text(encoding="utf-8"))
+    entry = manifest["agentdojo_banking.tools_list.json"]
+    digest = hashlib.sha256((ROOT / "fixtures" / "agentdojo_banking.tools_list.json").read_bytes()).hexdigest()
+    assert entry["sha256"] == digest
+    assert entry["package"]["agentdojo_git_commit"] == package["agentdojo_git_commit"]
+    assert entry["tools"] == 11
+
+
 def test_banking_tools_get_the_spec_labels():
     from toolstrike.analyze import analyze_files
 

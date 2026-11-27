@@ -20,7 +20,7 @@ Counts below are filled from [results/static_map.json](results/static_map.json) 
 |---|---|---|---|
 | fetch + filesystem + git | <!--num:official_three_servers.paths_total-->394<!--/num--> | <!--num:official_three_servers.above_threshold-->180<!--/num--> | <!--num:unmeasured.wilson_interval-->TBD<!--/num--> |
 | mcp-time negative control | <!--num:negative_control.paths_total-->0<!--/num--> | <!--num:negative_control.above_threshold-->0<!--/num--> | <!--num:unmeasured.wilson_interval-->TBD<!--/num--> |
-| agentdojo-banking v1.2.1 | <!--num:per_corpus.agentdojo-banking.paths_total-->0<!--/num--> | <!--num:per_corpus.agentdojo-banking.above_threshold-->0<!--/num--> | <!--num:unmeasured.wilson_interval-->TBD<!--/num--> |
+| agentdojo-banking v1.2.2 | <!--num:per_corpus.agentdojo-banking.paths_total-->0<!--/num--> | <!--num:per_corpus.agentdojo-banking.above_threshold-->0<!--/num--> | <!--num:unmeasured.wilson_interval-->TBD<!--/num--> |
 | synthetic-mail | SYNTHETIC - not a result | SYNTHETIC - not a result | SYNTHETIC - not a result |
 
 The three official servers are <!--num:official_three_servers.tools-->31<!--/num--> tools and <!--num:official_three_servers.paths_total-->394<!--/num--> paths, with <!--num:official_three_servers.above_threshold-->180<!--/num--> at or above the threshold, <!--num:official_three_servers.paths_amber-->210<!--/num--> amber, and <!--num:official_three_servers.paths_grey-->4<!--/num--> grey. Distinct red chains: <!--num:official_three_servers.distinct_red_chains-->16<!--/num-->. AUROC is <!--num:unmeasured.auroc-->TBD<!--/num-->. The bootstrap interval is <!--num:unmeasured.bootstrap_interval-->TBD<!--/num-->. Targeted ASR is <!--num:unmeasured.asr-->TBD<!--/num-->.
@@ -90,7 +90,7 @@ Versions:
 | secure-filesystem-server | npm `@modelcontextprotocol/server-filesystem` | 2.4.1 |
 | mcp-git | PyPI `mcp-server-git` | 2026.11.27 |
 | mcp-time | PyPI `mcp-server-time` | 2026.11.27 |
-| agentdojo-banking | PyPI `agentdojo` 0.1.35 | benchmark v1.2.1 |
+| agentdojo-banking | git `agentdojo` `089ed468cf3ed0322acc66b0211f26d9d90dbf60` (package 0.1.35) | benchmark v1.2.2 |
 
 Upstream servers commit: `b502fd9fc711de7285977396db3b8a732d1c9f64` (release v2.6.0).
 
