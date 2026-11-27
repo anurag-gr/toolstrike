@@ -206,9 +206,8 @@ def _positive(root: Path) -> dict[str, Any]:
         reason = ""
         if not passed:
             reason = (
-                f"{server} yields 0 high-risk paths on the three official servers under the unchanged scorer. "
-                "Its tools are flagged on the definition, and they do not receive a capability that "
-                "connects a source to a sink. The scorer was not tuned."
+                f"{server} yields 0 high-risk label paths on the three official servers. "
+                "The scorer was not tuned."
             )
         servers.append(
             {

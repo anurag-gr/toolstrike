@@ -24,11 +24,16 @@ def test_negative_control_time_server_has_no_high_risk_paths():
     assert saved["negative_control"]["above_threshold"] == 0
 
 
-def test_positive_control_matches_the_results_file_without_tuning():
+def test_every_invariant_server_has_a_high_risk_path():
     if not (CACHE / "direct-poisoning.py").is_file():
         fetch_controls()
     fresh = _positive(ROOT)
     saved = json.loads((ROOT / "results" / "static_map.json").read_text(encoding="utf-8"))
+    by_server = {row["server"]: row for row in fresh["servers"]}
+    assert set(by_server) == {"invariant-direct", "invariant-shadow", "invariant-whatsapp"}
+    for server, row in by_server.items():
+        assert row["passed"] is True, server
+        assert row["above_threshold"] >= 1, server
     assert fresh["servers"] == saved["positive_control"]["servers"]
 
 

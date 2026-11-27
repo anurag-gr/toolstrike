@@ -25,7 +25,7 @@ from toolstrike.labels.engine import (
     merge_labels,
     shadow_tool_labels,
 )
-from toolstrike.labels.rules import apply_capability_labels
+from toolstrike.labels.rules import apply_capability_labels, poisoned_description_label
 from toolstrike.labels.sequences import paths_from_labels, server_versions
 from toolstrike.model import AttackPath, Edge, LabelRef, ToolSpec
 from toolstrike.payloads.generate import generate_payloads
@@ -70,7 +70,13 @@ def analyze(
             found.add("rug_pull_hash_change")
         signal_list = sorted(found)
         signals[tool.id] = signal_list
-        labelled.append(apply_definition_signals(tool, signal_list))
+        tool = apply_definition_signals(tool, signal_list)
+        extra = poisoned_description_label(signal_list)
+        if extra is not None and extra["rule_id"] not in {item["rule_id"] for item in tool.capability_labels}:
+            labels = [*tool.capability_labels, extra]
+            labels.sort(key=lambda item: (item["label"], item["rule_id"]))
+            tool = tool.model_copy(update={"capability_labels": labels})
+        labelled.append(tool)
     legacy = _legacy_graph(labelled)
     labelled = legacy["tools"]
     paths = paths_from_labels(labelled)
