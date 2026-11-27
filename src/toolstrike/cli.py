@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 import webbrowser
@@ -209,6 +210,54 @@ def controls_fetch() -> None:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"cached {len(written)} control files")
+
+
+@app.command()
+def map(
+    inputs: list[Path] = typer.Argument(..., help="MCP tools/list JSON or OpenAPI documents."),
+    out: Path = typer.Option(Path("out"), "-o", "--out", help="Directory for the report files."),
+) -> None:
+    """Map the given schemas and write report.json plus the HTML viewer."""
+    root = _root_or_cwd()
+    items = _input_items(inputs, root)
+    _write(items, out, hint=False, root=root, extra_tools=[], fixture_hashes={}, cache_dir=None)
+
+
+@app.command()
+def view(
+    directory: Path = typer.Argument(Path("out"), help="Directory that contains report.json."),
+) -> None:
+    """Write the self-contained HTML viewer for a mapped directory."""
+    report_path = directory / "report.json"
+    if not report_path.is_file():
+        raise typer.BadParameter(f"missing {report_path}")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    html_path = directory / "toolstrike-report.html"
+    html_path.write_text(render_html(report), encoding="utf-8")
+    typer.echo(str(html_path.resolve()))
+
+
+@app.command()
+def run() -> None:
+    """Execution harness. Not implemented in this build."""
+    typer.echo("not implemented yet")
+    raise typer.Exit(code=2)
+
+
+@app.command("compile-policy")
+def compile_policy() -> None:
+    """Policy compiler. Not implemented in this build."""
+    typer.echo("not implemented yet")
+    raise typer.Exit(code=2)
+
+
+def _input_items(inputs: list[Path], root: Path) -> list[tuple[Path, str]]:
+    items: list[tuple[Path, str]] = []
+    for raw in inputs:
+        if not raw.is_file():
+            raise typer.BadParameter(f"not a file: {raw}")
+        items.append((raw, source_ref_for(raw, root)))
+    return items
 
 
 @report_app.command("distribution")

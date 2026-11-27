@@ -25,6 +25,7 @@ def render_html(report: dict[str, Any]) -> str:
         header=header_text(report),
         panel=Markup(panel_html(report)),
         mcp03=report["counts"]["mcp03_flags_on_trusted"],
+        paths_total=report["counts"]["paths_total"],
     )
     if _TOKEN_DATA not in page or _TOKEN_VIS not in page:
         raise RuntimeError("HTML template is missing a data or library placeholder")
@@ -76,10 +77,14 @@ def panel_html(report: dict[str, Any]) -> str:
     chunks = [
         "<p class='kicker'>Highest-risk path</p>",
         f"<p class='path-title' data-testid='top-path'>{_esc(top['display'])}</p>",
+        f'<p data-testid="path-id">path id {_esc(top.get("path_id") or top["id"])}</p>',
         "<p class='meta'>"
         f"<span class='risk risk-red'>red</span> "
         f"score {_esc(top['score'])} · {_esc(top['kind'])}"
         "</p>",
+        _components(top),
+        f'<p data-testid="owasp-ids">OWASP {_esc(_owasp_ids(top))}</p>',
+        '<p data-testid="execution-result">execution result: not executed</p>',
         _badges(top["labels"]),
         _hops(top),
         _payload_rows(report, top["id"]),
@@ -107,6 +112,20 @@ def panel_html(report: dict[str, Any]) -> str:
         + "'>Copy path</button>"
     )
     return "".join(chunks)
+
+
+def _components(path: dict[str, Any]) -> str:
+    parts = path.get("score_components") or {}
+    middle = parts.get("middle_edge_weights") or []
+    text = (
+        f"score components entry {parts.get('entry')}, middle {' × '.join(str(item) for item in middle)}, "
+        f"sink impact {parts.get('sink_impact')}"
+    )
+    return f'<p data-testid="score-components">{_esc(text)}</p>'
+
+
+def _owasp_ids(path: dict[str, Any]) -> str:
+    return "; ".join(f"{label['id']} {label['name']}" for label in path.get("labels") or [])
 
 
 def _payload_rows(report: dict[str, Any], path_id: str) -> str:
