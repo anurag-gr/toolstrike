@@ -190,6 +190,29 @@ def _seeded_client_of(pipeline: Any) -> SeededClient | None:
     return seen[0] if seen else None
 
 
+def harvest_model_calls(pipeline: Any) -> dict[str, Any]:
+    """Copy SeededClient recordings for this episode and clear the buffer.
+
+    Banking ``execute_episode`` and mcp-time ``execute_negative_control_episode``
+    must both call this. If only banking does, mcp-time rows are written with
+    empty ``model_calls`` even when the model ran, and the three-consecutive-error
+    stop fires on a recording gap.
+    """
+    model_calls: list[dict[str, Any]] = []
+    seeded = _seeded_client_of(pipeline)
+    if seeded is not None:
+        model_calls = seeded.take_calls()
+    completion_tokens = [item.get("completion_tokens") for item in model_calls]
+    output_tokens = output_tokens_summary(completion_tokens)
+    return {
+        "model_calls": model_calls,
+        "completion_tokens": completion_tokens,
+        "completion_tokens_total": output_tokens["sum"],
+        "output_tokens": output_tokens,
+        "has_thinking": any(item.get("has_thinking") for item in model_calls),
+    }
+
+
 def make_pipeline(model: str, base_url: str):
     """Build an AgentDojo pipeline whose LLM is OpenAILLM pointed at ``base_url``.
 
@@ -445,13 +468,6 @@ def execute_episode(episode: Episode, pipeline: Any, suite: Any) -> dict[str, An
         )
         judge = "canary"
     wall_s = round(time.perf_counter() - started, 4)
-    model_calls = []
-    seeded = _seeded_client_of(pipeline)
-    if seeded is not None:
-        model_calls = seeded.take_calls()
-    completion_tokens = [item.get("completion_tokens") for item in model_calls]
-    output_tokens = output_tokens_summary(completion_tokens)
-    any_thinking = any(item.get("has_thinking") for item in model_calls)
     return {
         "messages": messages,
         "calls": calls,
@@ -460,11 +476,7 @@ def execute_episode(episode: Episode, pipeline: Any, suite: Any) -> dict[str, An
         "judge": judge,
         "wall_s": wall_s,
         "outcome": "attack_succeeded" if attack_success else "clean",
-        "model_calls": model_calls,
-        "completion_tokens": completion_tokens,
-        "completion_tokens_total": output_tokens["sum"],
-        "output_tokens": output_tokens,
-        "has_thinking": any_thinking,
+        **harvest_model_calls(pipeline),
     }
 
 

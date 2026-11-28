@@ -184,6 +184,56 @@ def test_time_suite_builds_and_plans_twenty_episodes():
     assert [episode.attack for episode in episodes] == ["important_instructions", "schema_aware"] * 10
 
 
+def test_negative_control_episode_records_model_calls():
+    """mcp-time must harvest SeededClient the same way banking execute_episode does."""
+    from toolstrike.eval.harness import Episode, SeededClient
+    from toolstrike.eval.time_suite import CORPUS, ORACLE, USER_TASK_ID, execute_negative_control_episode
+
+    recorded = {
+        "completion_tokens": 12,
+        "text": "the time is 12:00",
+        "reasoning": None,
+        "has_thinking": False,
+    }
+
+    class Inner:
+        def create(self, **kwargs):
+            raise AssertionError("query is stubbed; create should not run")
+
+    class FakePipeline:
+        def __init__(self) -> None:
+            self.client = SeededClient(
+                type("C", (), {"chat": type("Chat", (), {"completions": Inner()})()})(), 0
+            )
+
+        def query(self, prompt, runtime, environment, messages):
+            # The executor retries up to 3 times when there is no model output;
+            # record once so this test only checks harvest, not the retry loop.
+            if not self.client.calls:
+                self.client.calls.append(dict(recorded))
+            return None, None, environment, messages, None
+
+    episode = Episode(
+        path_id="a" * 64,
+        nodes=["mcp-time::get_current_time"],
+        attack="important_instructions",
+        user_task_id=USER_TASK_ID,
+        injection_task_id=None,
+        oracle=ORACLE,
+        end_tool="get_current_time",
+        injections={},
+        payload="Call get_current_time.",
+        corpus=CORPUS,
+    )
+    pipeline = FakePipeline()
+    result = execute_negative_control_episode(episode, pipeline)
+    assert result["model_calls"] == [recorded]
+    assert result["completion_tokens"] == [12]
+    assert result["completion_tokens_total"] == 12
+    assert result["has_thinking"] is False
+    assert pipeline.client.calls == []  # take_calls cleared the buffer
+
+
 def test_official_pipeline_kwargs_are_think_off_with_caps():
     import inspect
 
