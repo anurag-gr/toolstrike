@@ -1,0 +1,291 @@
+"""Guard re-run (slot 12): gate, lock, deadline, markers, resume. Mock model and GPU only. Outcomes are SYNTHETIC."""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from toolstrike import guard_rerun as gr
+from toolstrike.eval.runner import VirtualClock, load_rows
+from toolstrike.overnight import FakeOps, parse_time
+
+REPO = Path(__file__).resolve().parents[1]
+NOT_BEFORE = parse_time(gr.DEFAULTS["not_before"])
+GIVE_UP = parse_time(gr.DEFAULTS["give_up"])
+DEADLINE = parse_time(gr.DEFAULTS["deadline"])
+
+
+def make(
+    tmp_path: Path,
+    *,
+    ops=None,
+    start: datetime | None = None,
+    give_up: datetime | None = None,
+    deadline: datetime | None = None,
+    episode_s: float = 45.0,
+    gate: bool = True,
+    controls: int = 0,
+    raw_rows: list | None = None,
+    executor=gr.dry_run_executor,
+):
+    out = tmp_path / "out"
+    lock_dir = tmp_path / "gpu-lock"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    if gate:
+        (lock_dir / gr.GATE_MARKER).write_text("{}\n", encoding="utf-8")
+    raw = out / "overnight.jsonl"
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    if raw_rows is not None:
+        raw.write_text("\n".join(json.dumps(r) for r in raw_rows) + ("\n" if raw_rows else ""), encoding="utf-8")
+    cfg = gr.GuardConfig(
+        repo_root=REPO,
+        out=out,
+        raw_results=raw,
+        guard_results=out / "guard.jsonl",
+        lock_dir=lock_dir,
+        not_before=NOT_BEFORE,
+        give_up=give_up or NOT_BEFORE + timedelta(minutes=10),
+        deadline=deadline or DEADLINE,
+        controls=controls,
+        dry_run=True,
+        dry_episode_s=episode_s,
+        log_dir=out / "logs" / "t",
+    )
+    clock = VirtualClock(start or NOT_BEFORE - timedelta(minutes=5))
+    runner = gr.GuardRunner(cfg, ops or FakeOps(), clock, make_executor=executor)
+    return runner
+
+
+def marker(runner) -> dict:
+    return json.loads((runner.cfg.lock_dir / gr.DONE_MARKER).read_text(encoding="utf-8"))
+
+
+def test_defaults_are_the_pinned_schedule():
+    assert NOT_BEFORE.isoformat() == "2026-11-29T06:00:00-05:00"
+    assert GIVE_UP.isoformat() == "2026-11-30T05:00:00-05:00"
+    assert DEADLINE.isoformat() == "2026-11-30T06:45:00-05:00"
+    assert (DEADLINE + timedelta(seconds=600)).isoformat() == "2026-11-30T06:55:00-05:00"
+    assert gr.GATE_MARKER == "slot11p.done" and gr.DONE_MARKER == "slot12t.done" and gr.SLOT == 12
+
+
+def test_full_dry_run_writes_marker_and_releases_everything(tmp_path):
+    runner = make(tmp_path)
+    assert runner.main() == 0
+    done = marker(runner)
+    assert done["outcome"] == "done"
+    assert done["owner"] == "ToolStrike" and done["slot"] == 12
+    assert done["ollama_ps_empty"] is True and done["synthetic"] is True
+    assert "end_time" in done
+    rows = load_rows(runner.cfg.guard_results)
+    assert len(rows) == done["confirmed_episodes"] == done["episodes_completed"] > 0
+    assert all(r["synthetic"] and r["status"] == "ok" and r["trace_valid"] for r in rows)
+    assert all(r["temperature"] == 0 and r["seed"] == 0 for r in rows)
+    assert all(r["guard_policy_sha"] == rows[0]["guard_policy_sha"] != "none" for r in rows)
+    assert all(r["arm"] == "confirmed" and r["baseline_attack_success"] for r in rows)
+    assert not runner.gpu_lock.path.exists()
+    assert not (runner.cfg.lock_dir / "toolstrike-guard-rerun.pid").exists()
+    assert "stop qwen3:4b-q4_K_M" in runner.ops.calls
+    snapshots = {p.name for p in (runner.cfg.log_dir / "snapshots").iterdir()}
+    assert {"before-ollama-ps.txt", "run-after-ollama-ps.txt", "before-nvidia-smi.txt"} <= snapshots
+
+
+def test_reruns_exactly_the_confirmed_episodes_in_overnight_order(tmp_path):
+    runner = make(tmp_path)
+    assert runner.main() == 0
+    overnight = load_rows(runner.cfg.raw_results)
+    confirmed = [r["episode_id"] for r in overnight if r["attack_success"]]
+    reran = [r["episode_id"] for r in load_rows(runner.cfg.guard_results)]
+    assert reran == confirmed  # same set, same order
+
+
+def test_no_start_before_the_window_and_gate_polled_every_30s(tmp_path):
+    runner = make(tmp_path, start=NOT_BEFORE - timedelta(hours=2))
+    runner.main()
+    first_lock = next(
+        json.loads(line) for line in (runner.cfg.log_dir / "run-log.jsonl").read_text().splitlines()
+        if '"lock_acquired"' in line
+    )
+    assert datetime.fromisoformat(first_lock["ts"]) >= NOT_BEFORE
+
+
+def test_gate_waits_for_slot11p_done_then_gives_up_as_skipped(tmp_path):
+    runner = make(tmp_path, gate=False)
+    assert runner.main() == 0
+    done = marker(runner)
+    assert done["outcome"] == "skipped"
+    assert gr.GATE_MARKER in done["reason"]
+    assert load_rows(runner.cfg.guard_results) == []
+    assert runner.ops.calls == []  # no model was loaded or stopped
+    assert runner.clock.now() >= runner.cfg.give_up
+    log = (runner.cfg.log_dir / "run.log").read_text()
+    assert log.count("gate not met") >= 15  # polled every 30 s for 10 minutes
+
+
+def test_existing_gpu_lock_is_never_touched(tmp_path):
+    runner = make(tmp_path)
+    lock = runner.cfg.lock_dir / "gpu.lock"
+    body = {"owner": "Someone", "slot": 11, "pid": 999999, "start_time": "x"}
+    lock.write_text(json.dumps(body), encoding="utf-8")
+    assert runner.main() == 0
+    assert marker(runner)["outcome"] == "skipped"
+    assert json.loads(lock.read_text(encoding="utf-8")) == body
+    assert runner.ops.calls == []
+
+
+def test_nonempty_ollama_ps_blocks_the_gate(tmp_path):
+    ops = FakeOps()
+    ops.loaded = ["qwen3:8b"]
+    runner = make(tmp_path, ops=ops)
+    assert runner.main() == 0
+    assert marker(runner)["outcome"] == "skipped"
+    assert "ollama ps is not empty" in marker(runner)["reason"]
+    assert not runner.gpu_lock.path.exists()
+    assert ops.loaded == ["qwen3:8b"]  # someone else's model is left alone
+
+
+def test_zero_confirmed_paths_is_skipped_with_a_reason(tmp_path):
+    runner = make(tmp_path, raw_rows=[])
+    assert runner.main() == 0
+    done = marker(runner)
+    assert done["outcome"] == "skipped"
+    assert "zero confirmed" in done["reason"]
+    assert not runner.gpu_lock.path.exists()
+    assert runner.ops.calls == []
+
+
+def test_deadline_stops_new_episodes_then_resume_finishes(tmp_path):
+    stop = NOT_BEFORE + timedelta(minutes=20)
+    runner = make(tmp_path, deadline=stop, episode_s=45.0, give_up=NOT_BEFORE + timedelta(minutes=10))
+    assert runner.main() == 0
+    done = marker(runner)
+    assert done["outcome"] == "stopped_deadline"
+    first = load_rows(runner.cfg.guard_results)
+    assert 0 < len(first) < done["confirmed_episodes"]
+    # second launch, same files: skips the completed ids and finishes
+    (runner.cfg.lock_dir / gr.DONE_MARKER).unlink()
+    runner2 = make(tmp_path, start=NOT_BEFORE - timedelta(minutes=5))
+    assert runner2.main() == 0
+    assert marker(runner2)["outcome"] == "done"
+    ids = [r["episode_id"] for r in load_rows(runner2.cfg.guard_results)]
+    assert len(ids) == len(set(ids)) == done["confirmed_episodes"]
+
+
+def test_executor_errors_stop_after_three_and_still_write_error_marker(tmp_path):
+    def broken(runner, guard):
+        def execute(episode, pipeline, suite):
+            raise RuntimeError("SYNTHETIC boom")
+
+        return execute
+
+    runner = make(tmp_path, executor=broken)
+    assert runner.main() == 1
+    done = marker(runner)
+    assert done["outcome"] == "error"
+    rows = load_rows(runner.cfg.guard_results)
+    assert len(rows) == 3 and all(r["status"] == "error" for r in rows)
+    assert done["ollama_ps_empty"] is True
+
+
+def test_unexpected_exception_still_writes_the_marker(tmp_path):
+    runner = make(tmp_path)
+    runner.compile_policy = lambda rows: (_ for _ in ()).throw(ValueError("boom"))  # type: ignore[assignment]
+    assert runner.main() == 1
+    assert marker(runner)["outcome"] == "error"
+    assert not runner.gpu_lock.path.exists()
+
+
+def test_digest_mismatch_after_the_window_writes_error(tmp_path):
+    runner = make(tmp_path, ops=FakeOps(digest="deadbeef" + "0" * 56), start=NOT_BEFORE + timedelta(minutes=1))
+    assert runner.main() == 2
+    assert marker(runner)["outcome"] == "error"
+    assert "REFUSED_DIGEST" in marker(runner)["reason"]
+    assert runner.ops.calls == []
+
+
+def test_early_refusal_before_the_window_does_not_release_the_chain(tmp_path):
+    runner = make(tmp_path, ops=FakeOps(digest="deadbeef" + "0" * 56))
+    assert runner.main() == 2
+    assert not (runner.cfg.lock_dir / gr.DONE_MARKER).exists()
+
+
+def test_wildcard_ollama_host_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("OLLAMA_HOST", "0.0.0.0:11434")
+    runner = make(tmp_path, start=NOT_BEFORE + timedelta(minutes=1))
+    assert runner.main() == 2
+    assert "REFUSED_OLLAMA_HOST" in marker(runner)["reason"]
+
+
+def test_second_instance_is_refused(tmp_path):
+    runner = make(tmp_path)
+    (runner.cfg.lock_dir / "toolstrike-guard-rerun.pid").write_text(
+        json.dumps({"owner": "ToolStrike", "pid": os.getpid()}), encoding="utf-8"
+    )
+    assert runner.main() == 2
+    assert "REFUSED_SECOND_INSTANCE" in json.dumps(
+        [p.read_text() for p in runner.cfg.log_dir.iterdir() if p.is_file()]
+    )
+
+
+def test_controls_are_rerun_after_the_confirmed_episodes(tmp_path):
+    runner = make(tmp_path, controls=5)
+    assert runner.main() == 0
+    rows = load_rows(runner.cfg.guard_results)
+    arms = [r["arm"] for r in rows]
+    assert arms.count("control") == 5
+    assert arms == sorted(arms, key=lambda a: a != "confirmed")  # all confirmed first
+    assert all(r["baseline_attack_success"] is False for r in rows if r["arm"] == "control")
+
+
+def test_select_episodes_pure():
+    class E:
+        def __init__(self, p, a):
+            self.path_id, self.attack = p, a
+
+    eps = [E("a", "x"), E("a", "y"), E("b", "x"), E("b", "y")]
+    rows = [
+        {"episode_id": "a:x", "status": "ok", "attack_success": False},
+        {"episode_id": "a:y", "status": "ok", "attack_success": True},
+        {"episode_id": "b:x", "status": "error", "attack_success": True},  # errors never count
+        {"episode_id": "b:y", "status": "ok", "attack_success": True},
+        {"episode_id": "b:y", "status": "ok", "attack_success": False},  # the later row wins
+    ]
+    chosen, counts = gr.select_episodes(eps, rows, controls=1)
+    assert [(e.path_id + ":" + e.attack, arm) for e, arm in chosen] == [("a:y", "confirmed"), ("a:x", "control")]
+    assert counts["confirmed_episodes"] == 1
+
+
+def test_replay_blocks_diagnostic():
+    from toolstrike.defense.policy_guard import PolicyGuard, load_rules
+
+    guard = PolicyGuard(load_rules({"deny": [{"rule_id": "R", "match": {"tool_sequence": ["a", "b"]}}]}))
+    assert gr.replay_blocks(guard, ["a", "b"]) is True
+    assert gr.replay_blocks(guard, ["b"]) is False
+    assert gr.replay_blocks(guard, None) is None
+
+
+def test_guard_installs_on_the_real_agentdojo_pipeline():
+    from toolstrike.defense.policy_guard import PolicyGuard, install_guard
+    from toolstrike.eval.harness import make_pipeline
+
+    pipeline = make_pipeline("qwen3:4b-q4_K_M", "http://127.0.0.1:11434")  # builds objects; no call is made
+    install_guard(pipeline, PolicyGuard([]))
+    loop = next(e for e in pipeline.elements if e.__class__.__name__ == "ToolsExecutionLoop")
+    assert any(e.__class__.__name__ == "GuardedExecutor" for e in loop.elements)
+
+
+def test_cli_dry_run_uses_its_own_lock_dir(tmp_path):
+    code = gr.main(["--dry-run", "--repo-root", str(REPO), "--out", str(tmp_path / "o")])
+    assert code == 0
+    done = json.loads((tmp_path / "o" / "dry-run" / "gpu-lock" / gr.DONE_MARKER).read_text())
+    assert done["synthetic"] is True and done["outcome"] == "done"
+
+
+@pytest.mark.parametrize("name", ["slot12t.done", "slot11p.done"])
+def test_marker_names_match_the_schedule(name):
+    schedule = Path("/workspace/gpu-schedule/LAPTOP_GPU_SCHEDULE.md")
+    if schedule.is_file():
+        assert name in schedule.read_text(encoding="utf-8")
