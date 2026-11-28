@@ -8,6 +8,12 @@ Two modes:
       A 20-30 s walkthrough of the execution viewer: scan the outcome chips, then flip the
       "after policy" toggle on and off so the blocked paths change.
 
+  record_gif.py exploit [<out.gif>]
+      The README demo: ONE red path, its live exploit trace and the compiled TS-DENY rule that blocks
+      it, 20-30 s. The path is picked from the real results (toolstrike.viz.exploit_demo). With no real
+      results it records only a SYNTHETIC-labeled preview to out/demo-exploit-SYNTHETIC.gif and refuses
+      to write docs/demo.gif. Default output with real results: docs/demo.gif.
+
 Back-compat: `record_gif.py <html> <out.gif>` (no mode) runs the report walkthrough.
 The SYNTHETIC execution preview is written under out/ only; it never replaces docs/demo.gif.
 """
@@ -20,7 +26,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-MODES = {"report", "execution"}
+MODES = {"report", "execution", "exploit"}
+ROOT = Path(__file__).resolve().parents[1]
+REAL_GIF = ROOT / "docs" / "demo.gif"
+SYNTHETIC_GIF = ROOT / "out" / "demo-exploit-SYNTHETIC.gif"
+MIN_S, MAX_S = 20, 30
 
 
 def main() -> None:
@@ -29,6 +39,10 @@ def main() -> None:
     if args and args[0] in MODES:
         mode = args[0]
         args = args[1:]
+    if mode == "exploit":
+        html, out = prepare_exploit(args)
+        _record(html, out, mode)
+        return
     if len(args) != 2:
         raise SystemExit("usage: record_gif.py [report|execution] <html> <out.gif>")
     html = Path(args[0]).resolve()
@@ -37,6 +51,39 @@ def main() -> None:
         raise SystemExit(f"missing html: {html}")
     out.parent.mkdir(parents=True, exist_ok=True)
     _record(html, out, mode)
+
+
+def prepare_exploit(args: list[str], root: Path = ROOT) -> tuple[Path, Path]:
+    """Build the one-path demo HTML and choose the GIF path. Never lets a synthetic preview reach docs/."""
+    from toolstrike.viz.exploit_demo import write
+
+    if len(args) > 1:
+        raise SystemExit("usage: record_gif.py exploit [<out.gif>]")
+    html = root / "out" / "demo-exploit.html"
+    demo = write(root, html)
+    if demo["synthetic"]:
+        out = Path(args[0]).resolve() if args else SYNTHETIC_GIF
+        if out == REAL_GIF.resolve() or (root / "docs").resolve() in out.parents:
+            raise SystemExit("no real results: refusing to write a SYNTHETIC preview under docs/")
+        if "SYNTHETIC" not in out.name:
+            raise SystemExit("a synthetic preview GIF name must contain SYNTHETIC")
+    else:
+        out = Path(args[0]).resolve() if args else REAL_GIF
+    out.parent.mkdir(parents=True, exist_ok=True)
+    print(f"demo path {demo['row']['path_id'][:12]} rule {demo['rule']['rule_id']} synthetic={demo['synthetic']}")
+    return html, out
+
+
+def _walkthrough_exploit(page) -> None:
+    # The page animates itself (trace steps, then the rule, then the verdict) and sets data-done=1.
+    import time
+
+    start = time.monotonic()
+    page.wait_for_selector("[data-testid=exploit-demo]", timeout=15000)
+    page.wait_for_selector("body[data-done='1']", timeout=(MAX_S - 2) * 1000)
+    remaining = MIN_S + 1 - (time.monotonic() - start)
+    if remaining > 0:
+        page.wait_for_timeout(int(remaining * 1000))
 
 
 def _walkthrough_report(page) -> None:
@@ -90,6 +137,8 @@ def _record(html: Path, out: Path, mode: str) -> None:
             page.goto(html.as_uri() + suffix)
             if mode == "execution":
                 _walkthrough_execution(page)
+            elif mode == "exploit":
+                _walkthrough_exploit(page)
             else:
                 _walkthrough_report(page)
             page.close()
