@@ -8,8 +8,10 @@
 #
 # Anything else is passed through to `python -m toolstrike.guard_rerun` (for example --controls 20).
 # The Python process refuses to start a second copy (toolstrike-guard-rerun.pid), waits for
-# %USERPROFILE%\gpu-lock\slot11p.done, an absent gpu.lock and an empty `ollama ps` from Sun 6:00 AM,
-# gives up at Mon 5:00 AM (writes slot12t.done "skipped"), and always writes slot12t.done on the way out.
+# %USERPROFILE%\gpu-lock\slot11p.done and slot4.done, an absent gpu.lock, an empty `ollama ps` and the
+# overnight results file (default %USERPROFILE%\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl)
+# from Sun 6:00 AM, copies that file into this checkout (never modifying the source), gives up at Mon 5:00 AM
+# (writes slot12t.done "skipped"), and always writes slot12t.done on the way out.
 # See scripts\GUARD_RERUN.md.
 param(
   [switch]$DryRun,

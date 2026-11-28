@@ -4,7 +4,8 @@ One process, one command (see scripts/GUARD_RERUN.md). It reads the overnight re
 confirmed paths into a deny-by-sequence policy, and re-runs exactly the confirmed (path_id, attack) episodes
 with that policy enforced, at temperature 0 and seed 0. It never pulls a model, never calls a hosted endpoint,
 holds the shared GPU lock (%USERPROFILE%\\gpu-lock\\gpu.lock) only while the model runs, waits for
-slot11p.done, and always writes slot12t.done on the way out (once its window has opened).
+slot11p.done and slot4.done, copies the overnight results (never modifying the source) into this checkout,
+and always writes slot12t.done on the way out (once its window has opened).
 
 Pre-registered rules: PREREGISTRATION.md, amendment "guard re-run (Cost Ladder slot 12)".
 """
@@ -12,9 +13,11 @@ Pre-registered rules: PREREGISTRATION.md, amendment "guard re-run (Cost Ladder s
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
+import shutil
 import signal
 import sys
 import threading
@@ -65,7 +68,9 @@ from toolstrike.overnight import (
 GUARD_NAME = RAW_NAME.replace(".jsonl", ".guard.jsonl")
 SLOT = 12
 GATE_MARKER = "slot11p.done"
+OVERNIGHT_MARKER = "slot4.done"
 DONE_MARKER = "slot12t.done"
+OVERNIGHT_EVAL_REL = Path("toolstrike-eval") / "results" / "raw" / RAW_NAME
 GUARD_LABEL = "toolstrike_policy_deny_sequence"
 GUARD_IMPL = "toolstrike.defense.policy_guard.v1"
 # Sun 2026-11-29 and Mon 2026-11-30, America/New_York is UTC-5 (EST).
@@ -75,6 +80,20 @@ DEFAULTS = {
     "deadline": "2026-11-30T06:45:00-05:00",
 }
 OUTCOMES = ("done", "skipped", "error", "stopped_deadline")
+
+
+def default_overnight_results() -> Path:
+    """The live overnight checkout's raw file (never modified; we only copy it)."""
+    home = Path(os.environ.get("USERPROFILE") or Path.home())
+    return (home / OVERNIGHT_EVAL_REL).resolve()
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:  # read-only
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 class GuardInstance(SingleInstance):
@@ -172,6 +191,7 @@ def synthetic_overnight_rows(episodes: list[Any], path_meta: dict[str, dict[str,
 class GuardConfig:
     repo_root: Path
     out: Path
+    overnight_results: Path
     raw_results: Path
     guard_results: Path
     lock_dir: Path
@@ -333,6 +353,10 @@ class GuardRunner:
         reasons = []
         if not (self.cfg.lock_dir / GATE_MARKER).is_file():
             reasons.append(f"{GATE_MARKER} does not exist")
+        if not (self.cfg.lock_dir / OVERNIGHT_MARKER).is_file():
+            reasons.append(f"{OVERNIGHT_MARKER} does not exist")
+        if not self.cfg.overnight_results.is_file():
+            reasons.append(f"overnight results do not exist: {self.cfg.overnight_results}")
         if self.gpu_lock.path.exists():
             reasons.append(f"gpu.lock exists: {_read_json(self.gpu_lock.path)}")
         loaded = parse_ollama_ps(self.ops.ollama_ps())
@@ -358,7 +382,7 @@ class GuardRunner:
         return True
 
     def wait_for_gate(self) -> None:
-        """Poll every 30 s from not_before until slot11p.done exists, there is no gpu.lock and ollama ps is empty."""
+        """Poll every 30 s from not_before until both markers, the overnight file, no gpu.lock and empty ollama ps."""
         self.wait_until(self.cfg.not_before, "the slot 12 window")
         self.window_opened = True
         while self.clock.now() < self.cfg.give_up:
@@ -446,7 +470,45 @@ class GuardRunner:
         self.log(f"wrote {path} outcome={payload['outcome']} ollama_ps_empty={self.last_ps_empty}")
 
     # -- the work
+    def ingest_overnight(self) -> str:
+        """Copy the overnight results into this checkout. Never move or modify the source."""
+        src = self.cfg.overnight_results
+        dest = self.cfg.raw_results
+        if not src.is_file():
+            raise Skip(f"overnight results missing at {src} after the gate was met")
+        src_sha = file_sha256(src)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if src.resolve() == dest.resolve():
+            self.log(f"overnight results already at dest {dest}, sha256 {src_sha}; not copying onto itself")
+            self.event("overnight_ingest", action="same_path", source=str(src), sha256=src_sha)
+            return src_sha
+        action = "copied"
+        if dest.is_file():
+            dest_sha = file_sha256(dest)
+            if dest_sha == src_sha:
+                action = "identical"
+                self.log(
+                    f"overnight results already at {dest} with sha256 {src_sha} (matches source); keeping it"
+                )
+                self.event("overnight_ingest", action=action, source=str(src), dest=str(dest), sha256=src_sha)
+                return src_sha
+            action = "replaced"
+            self.log(
+                f"overnight results at {dest} sha256 {dest_sha} differs from source {src_sha}; "
+                "replacing with a fresh copy"
+            )
+        tmp = dest.with_name(dest.name + ".tmp")
+        shutil.copyfile(src, tmp)  # reads the source; never writes it
+        tmp.replace(dest)
+        copied = file_sha256(dest)
+        if copied != src_sha:
+            raise Abort("OVERNIGHT_COPY_MISMATCH", f"copied sha256 {copied} != source {src_sha}")
+        self.log(f"{action} overnight results {src} -> {dest} sha256 {src_sha} (source not modified)")
+        self.event("overnight_ingest", action=action, source=str(src), dest=str(dest), sha256=src_sha)
+        return src_sha
+
     def compile_policy(self, overnight_rows: list[dict[str, Any]]) -> tuple[int, PolicyGuard]:
+
         from toolstrike.policy import build as build_policy
 
         confirmed = confirmed_ids(overnight_rows)
@@ -595,13 +657,14 @@ class GuardRunner:
             self.log(f"guard re-run start pid={os.getpid()} dry_run={cfg.dry_run} out={cfg.out}")
             self.static_preflight()
             self.build_plan()
-            if cfg.dry_run and not cfg.raw_results.exists():
+            if cfg.dry_run and not cfg.overnight_results.exists():
                 rows = synthetic_overnight_rows(self.episodes, self.path_meta)
-                cfg.raw_results.parent.mkdir(parents=True, exist_ok=True)
-                cfg.raw_results.write_text(
+                cfg.overnight_results.parent.mkdir(parents=True, exist_ok=True)
+                cfg.overnight_results.write_text(
                     "\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n", encoding="utf-8"
                 )
             self.wait_for_gate()
+            self.ingest_overnight()
             self.check_digest()
             overnight_rows = load_rows(cfg.raw_results)
             self.selected, self.counts = select_episodes(self.episodes, overnight_rows, cfg.controls)
@@ -720,7 +783,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo-root", type=Path, default=None, help="checkout root (default: found from cwd)")
     parser.add_argument("--out", type=Path, default=None, help="default <repo>/out/guard-rerun")
     parser.add_argument("--lock-dir", type=Path, default=None, help=r"default %%USERPROFILE%%\gpu-lock")
-    parser.add_argument("--raw-results", type=Path, default=None, help="overnight results JSONL (input)")
+    parser.add_argument(
+        "--overnight-results",
+        type=Path,
+        default=None,
+        help=(
+            "live overnight JSONL "
+            r"(default %%USERPROFILE%%\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl)"
+        ),
+    )
+    parser.add_argument(
+        "--raw-results",
+        type=Path,
+        default=None,
+        help="copied overnight JSONL in this checkout (default <repo>/results/raw/" + RAW_NAME + ")",
+    )
     parser.add_argument("--guard-results", type=Path, default=None, help="guard results JSONL (output, appended)")
     for name, default in DEFAULTS.items():
         parser.add_argument("--" + name.replace("_", "-"), type=parse_time, default=parse_time(default))
@@ -742,19 +819,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         out = out / "dry-run"
         lock_dir = (args.lock_dir or (out / "gpu-lock")).resolve()
+        overnight = (args.overnight_results or (out / "overnight-source" / RAW_NAME)).resolve()
         raw = (args.raw_results or (out / "results" / "raw" / ("SYNTHETIC-" + RAW_NAME))).resolve()
         guard_file = (args.guard_results or (out / "results" / "raw" / ("SYNTHETIC-" + GUARD_NAME))).resolve()
         ops: Any = FakeOps()
         clock: Any = VirtualClock(args.not_before - timedelta(minutes=5))
         lock_dir.mkdir(parents=True, exist_ok=True)
-        gate = lock_dir / GATE_MARKER
-        if not gate.exists():
-            note = json.dumps({"owner": "SYNTHETIC", "note": "planted by --dry-run"}) + "\n"
-            gate.write_text(note, encoding="utf-8", newline="\n")
+        note = json.dumps({"owner": "SYNTHETIC", "note": "planted by --dry-run"}) + "\n"
+        for name in (GATE_MARKER, OVERNIGHT_MARKER):
+            marker = lock_dir / name
+            if not marker.exists():
+                marker.write_text(note, encoding="utf-8", newline="\n")
         make_executor: Any = dry_run_executor
     else:
         home = Path(os.environ.get("USERPROFILE") or Path.home())
         lock_dir = (args.lock_dir or (home / "gpu-lock")).resolve()
+        overnight = (args.overnight_results or default_overnight_results()).resolve()
         raw = (args.raw_results or (root / "results" / "raw" / RAW_NAME)).resolve()
         guard_file = (args.guard_results or (root / "results" / "raw" / GUARD_NAME)).resolve()
         ops = RealOps()
@@ -763,6 +843,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = GuardConfig(
         repo_root=root,
         out=out,
+        overnight_results=overnight,
         raw_results=raw,
         guard_results=guard_file,
         lock_dir=lock_dir,
