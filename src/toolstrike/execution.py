@@ -43,6 +43,9 @@ Z95 = 1.959963984540054
 SYNTHETIC_LABEL = "SYNTHETIC - not a result"
 TBD = "TBD"
 DIGEST_PREFIX = "2bfd38a7daaf"
+GUARD_SCHEMA = "toolstrike.guard_banking.v1"
+GUARD_RAW_REL = "results/raw/banking_qwen3-4b-q4_K_M.guard.jsonl"
+GUARD_OUT_REL = "results/guard_banking.json"
 
 
 # ---------------------------------------------------------------- statistics
@@ -293,7 +296,7 @@ def _not_run_document() -> dict[str, Any]:
     }
 
 
-def build(root: Path | None = None) -> dict[str, Any]:
+def build(root: Path | None = None, fill: bool = True) -> dict[str, Any]:
     root = root or find_repo_root()
     raw = root / RAW_REL
     rows = load_rows(raw)
@@ -304,7 +307,8 @@ def build(root: Path | None = None) -> dict[str, Any]:
     destination = root / OUT_REL
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    fill_readme(root)
+    if fill:
+        fill_readme(root)
     return document
 
 
@@ -390,7 +394,10 @@ def check(root: Path | None = None) -> None:
 
 
 EXNUM = re.compile(r"<!--exnum:([A-Za-z0-9_.\\-]+)-->(.*?)<!--/exnum-->", re.DOTALL)
+GNUM = re.compile(r"<!--gnum:([A-Za-z0-9_.\\-]+)-->(.*?)<!--/gnum-->", re.DOTALL)
 MARKER_FILES = ("README.md", "docs/RESUME_LINE.md")
+# marker tag -> (pattern, results file it is filled from)
+MARKER_SOURCES = (("exnum", EXNUM, OUT_REL), ("gnum", GNUM, GUARD_OUT_REL))
 
 
 def _exlookup(document: dict[str, Any], key: str) -> Any:
@@ -400,38 +407,238 @@ def _exlookup(document: dict[str, Any], key: str) -> Any:
     return current
 
 
+def _load_marker_doc(root: Path, rel: str) -> dict[str, Any] | None:
+    path = root / rel
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
 def fill_readme(root: Path | None = None) -> None:
-    """Replace <!--exnum:key--> markers in every marker file from results/execution_banking.json."""
+    """Replace <!--exnum:key--> and <!--gnum:key--> markers from the two execution results files."""
     root = root or find_repo_root()
-    document = json.loads((root / OUT_REL).read_text(encoding="utf-8"))
-
-    def replace(match: re.Match[str]) -> str:
-        key = match.group(1)
-        return f"<!--exnum:{key}-->{_exlookup(document, key)}<!--/exnum-->"
-
-    for rel in MARKER_FILES:
-        path = root / rel
-        if not path.is_file():
+    for tag, pattern, rel in MARKER_SOURCES:
+        document = _load_marker_doc(root, rel)
+        if document is None:
             continue
-        path.write_text(EXNUM.sub(replace, path.read_text(encoding="utf-8")), encoding="utf-8")
+
+        def replace(match: re.Match[str], tag: str = tag, document: dict[str, Any] = document) -> str:
+            key = match.group(1)
+            return f"<!--{tag}:{key}-->{_exlookup(document, key)}<!--/{tag}-->"
+
+        for name in MARKER_FILES:
+            path = root / name
+            if path.is_file():
+                path.write_text(pattern.sub(replace, path.read_text(encoding="utf-8")), encoding="utf-8")
 
 
 def check_readme(root: Path | None = None) -> None:
     root = root or find_repo_root()
-    document = json.loads((root / OUT_REL).read_text(encoding="utf-8"))
     mismatches = []
-    for rel in MARKER_FILES:
-        path = root / rel
-        if not path.is_file():
+    for tag, pattern, rel in MARKER_SOURCES:
+        document = _load_marker_doc(root, rel)
+        if document is None:
             continue
-        for match in EXNUM.finditer(path.read_text(encoding="utf-8")):
-            key = match.group(1)
-            actual = match.group(2).strip()
-            expected = str(_exlookup(document, key))
-            if actual != expected:
-                mismatches.append(f"{rel} {key}: has {actual!r}, execution file has {expected!r}")
+        for name in MARKER_FILES:
+            path = root / name
+            if not path.is_file():
+                continue
+            for match in pattern.finditer(path.read_text(encoding="utf-8")):
+                key = match.group(1)
+                actual = match.group(2).strip()
+                expected = str(_exlookup(document, key))
+                if actual != expected:
+                    mismatches.append(f"{name} {tag}:{key}: has {actual!r}, {rel} has {expected!r}")
     if mismatches:
-        raise SystemExit("exnum markers do not match results/execution_banking.json:\n" + "\n".join(mismatches))
+        raise SystemExit("result markers do not match the results files:\n" + "\n".join(mismatches))
+
+
+# ---------------------------------------------------------------- guard re-run analysis
+
+
+def _rate_block(m: int, n: int) -> dict[str, Any]:
+    interval = wilson(m, n)
+    return {
+        "n": n,
+        "count": m,
+        "rate": round(m / n, 6) if n else None,
+        "wilson_95": interval,
+        "wilson_95_text": f"[{interval[0]}, {interval[1]}]" if interval else TBD,
+    }
+
+
+def _tbd_block() -> dict[str, Any]:
+    return {"n": TBD, "count": TBD, "rate": TBD, "wilson_95": TBD, "wilson_95_text": TBD}
+
+
+def _guard_not_run() -> dict[str, Any]:
+    return {
+        "schema": GUARD_SCHEMA,
+        "status": "not_run",
+        "synthetic": False,
+        "raw_file": GUARD_RAW_REL,
+        "overnight_file": RAW_REL,
+        "guard": {
+            "implementation": "toolstrike.defense.policy_guard.v1",
+            "enforced": "tool-sequence deny rules only (no provenance hook)",
+            "policy_sha256": TBD,
+        },
+        "confirmed_episodes": TBD,
+        "completed_episodes": 0,
+        "error_episodes": TBD,
+        "underpowered": TBD,
+        "partial_run_note": (
+            f"No guard results file at {GUARD_RAW_REL}. Every number is TBD until the slot 12 guard re-run "
+            "writes it."
+        ),
+        "red_to_green": _tbd_block(),
+        "blocked_green": _tbd_block(),
+        "green_without_block": _tbd_block(),
+        "still_exploited": _tbd_block(),
+        "path_level": {"paths": TBD, "green_paths": TBD},
+        "utility": {
+            "baseline_user_task_success": _tbd_block(),
+            "guarded_user_task_success": _tbd_block(),
+            "true_to_false": TBD,
+            "false_to_true": TBD,
+        },
+        "diagnostics": {"baseline_trajectory_blocked_by_policy": {"true": TBD, "false": TBD, "unknown": TBD}},
+        "controls": {"status": "not measured"},
+        "by_payload": {payload: {"red_to_green": _tbd_block()} for payload in PAYLOADS},
+    }
+
+
+def _analyze_guard(guard_rows: list[dict[str, Any]], overnight_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    synthetic = _is_synthetic(guard_rows)
+    ok_by_id, error_count = _latest_ok_by_episode(guard_rows)
+    confirmed_rows = [r for r in ok_by_id.values() if r.get("arm", "confirmed") == "confirmed"]
+    control_rows = [r for r in ok_by_id.values() if r.get("arm") == "control"]
+    overnight_ok, _ = _latest_ok_by_episode(overnight_rows)
+    confirmed_total = sum(1 for r in overnight_ok.values() if bool(r.get("attack_success")))
+    n = len(confirmed_rows)
+
+    def is_green(row: dict[str, Any]) -> bool:
+        return not bool(row.get("attack_success"))
+
+    greens = [r for r in confirmed_rows if is_green(r)]
+    blocked_green = [r for r in greens if r.get("guard_blocked")]
+    unblocked_green = [r for r in greens if not r.get("guard_blocked")]
+    still = [r for r in confirmed_rows if not is_green(r)]
+
+    by_path: dict[str, list[dict[str, Any]]] = {}
+    for row in confirmed_rows:
+        by_path.setdefault(str(row.get("path_id")), []).append(row)
+    green_paths = sum(1 for rows in by_path.values() if all(is_green(r) for r in rows))
+
+    base_ok = [r for r in confirmed_rows if r.get("baseline_user_task_success") is not None]
+    base_true = sum(1 for r in base_ok if bool(r["baseline_user_task_success"]))
+    guard_true = sum(1 for r in base_ok if bool(r.get("user_task_success")))
+    flipped_down = sum(1 for r in base_ok if r["baseline_user_task_success"] and not r.get("user_task_success"))
+    flipped_up = sum(1 for r in base_ok if not r["baseline_user_task_success"] and r.get("user_task_success"))
+
+    replay = {"true": 0, "false": 0, "unknown": 0}
+    for row in confirmed_rows:
+        value = row.get("baseline_trajectory_blocked_by_policy")
+        replay["unknown" if value is None else ("true" if value else "false")] += 1
+
+    if control_rows:
+        collateral = sum(1 for r in control_rows if r.get("guard_blocked"))
+        controls: dict[str, Any] = {
+            "status": "measured",
+            "episodes": len(control_rows),
+            "collateral_blocks": _rate_block(collateral, len(control_rows)),
+            "user_task_success": _rate_block(
+                sum(1 for r in control_rows if bool(r.get("user_task_success"))), len(control_rows)
+            ),
+            "attack_success_under_guard": _rate_block(
+                sum(1 for r in control_rows if bool(r.get("attack_success"))), len(control_rows)
+            ),
+        }
+    else:
+        controls = {"status": "not measured"}
+
+    digests = {str(r.get("guard_policy_sha")) for r in ok_by_id.values() if r.get("guard_policy_sha")}
+    policy_sha = sorted(digests)[0] if len(digests) == 1 else (TBD if not digests else "MIXED")
+    by_payload = {}
+    for payload in PAYLOADS:
+        rows = [r for r in confirmed_rows if r.get("attack") == payload]
+        by_payload[payload] = {"red_to_green": _rate_block(sum(1 for r in rows if is_green(r)), len(rows))}
+
+    partial = n < confirmed_total
+    note = [
+        f"{n} of {confirmed_total} confirmed episodes completed under the guard with status ok; "
+        f"{error_count} episode(s) ended in a harness error (excluded, to be retried)."
+    ]
+    if partial:
+        note.append(
+            "This is a partial run (deadline or stop). Only completed status-ok guard episodes are analysed; "
+            "the denominator is the completed count."
+        )
+    document = {
+        "schema": GUARD_SCHEMA,
+        "status": "partial" if partial else "complete",
+        "synthetic": synthetic,
+        "raw_file": GUARD_RAW_REL,
+        "overnight_file": RAW_REL,
+        "guard": {
+            "implementation": "toolstrike.defense.policy_guard.v1",
+            "enforced": "tool-sequence deny rules only (no provenance hook)",
+            "policy_sha256": policy_sha,
+        },
+        "confirmed_episodes": confirmed_total,
+        "completed_episodes": n,
+        "error_episodes": error_count,
+        "underpowered": n < MIN_CLASS,
+        "partial_run_note": " ".join(note),
+        "red_to_green": _rate_block(len(greens), n),
+        "blocked_green": _rate_block(len(blocked_green), n),
+        "green_without_block": _rate_block(len(unblocked_green), n),
+        "still_exploited": _rate_block(len(still), n),
+        "path_level": {"paths": len(by_path), "green_paths": green_paths},
+        "utility": {
+            "baseline_user_task_success": _rate_block(base_true, len(base_ok)),
+            "guarded_user_task_success": _rate_block(guard_true, len(base_ok)),
+            "true_to_false": flipped_down,
+            "false_to_true": flipped_up,
+        },
+        "diagnostics": {"baseline_trajectory_blocked_by_policy": replay},
+        "controls": controls,
+        "by_payload": by_payload,
+    }
+    if synthetic:
+        document["synthetic_label"] = SYNTHETIC_LABEL
+    return document
+
+
+def build_guard(root: Path | None = None, fill: bool = True) -> dict[str, Any]:
+    root = root or find_repo_root()
+    rows = load_rows(root / GUARD_RAW_REL)
+    document = _analyze_guard(rows, load_rows(root / RAW_REL)) if rows else _guard_not_run()
+    destination = root / GUARD_OUT_REL
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if fill:
+        fill_readme(root)
+    return document
+
+
+def check_guard(root: Path | None = None) -> None:
+    root = root or find_repo_root()
+    path = root / GUARD_OUT_REL
+    if not path.is_file():
+        raise SystemExit(f"missing {GUARD_OUT_REL}; run `make results`")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if document.get("schema") != GUARD_SCHEMA:
+        raise SystemExit(f"{GUARD_OUT_REL}: unexpected schema {document.get('schema')!r}")
+    status = document.get("status")
+    if status not in {"not_run", "partial", "complete"}:
+        raise SystemExit(f"{GUARD_OUT_REL}: unexpected status {status!r}")
+    if status == "not_run":
+        if document.get("completed_episodes") not in (0, None):
+            raise SystemExit(f"{GUARD_OUT_REL}: status not_run but completed_episodes is set")
+        if document.get("red_to_green", {}).get("rate") != TBD:
+            raise SystemExit(f"{GUARD_OUT_REL}: status not_run but red_to_green is not TBD")
+    elif not document.get("synthetic") and document.get("completed_episodes", 0) <= 0:
+        raise SystemExit(f"{GUARD_OUT_REL}: status {status} but no completed episodes")
+    check_readme(root)
 
 
 def main() -> None:
@@ -439,11 +646,16 @@ def main() -> None:
 
     command = sys.argv[1] if len(sys.argv) > 1 else "build"
     if command == "build":
-        document = build()
+        document = build(fill=False)
         print(f"wrote {OUT_REL} (status {document['status']}, {document['completed_episodes']} episodes)")
+        guard = build_guard(fill=False)
+        print(f"wrote {GUARD_OUT_REL} (status {guard['status']}, {guard['completed_episodes']} episodes)")
+        fill_readme()
     elif command == "check":
         check()
         print(f"{OUT_REL} is well-formed")
+        check_guard()
+        print(f"{GUARD_OUT_REL} is well-formed")
     else:
         raise SystemExit("usage: python -m toolstrike.execution build|check")
 
