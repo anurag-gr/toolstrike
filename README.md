@@ -6,6 +6,10 @@ ToolStrike maps every tool-call path in an agent. Headline result: [<!--num:head
 
 SYNTHETIC - not a result. The GIF was recorded from a demo that includes the synthetic mail server.
 
+After the banking run, `python scripts/record_gif.py exploit` replaces it with a 20-30 s recording of one red
+path chosen from the real results, its live exploit trace, and the compiled `TS-DENY` rule that targets it.
+Without real results that command writes only a SYNTHETIC-labeled preview under `out/`.
+
 ## Try it in one command
 
 ```bash
