@@ -70,6 +70,14 @@ SLOT12A_START = "2026-11-28T20:00:00-05:00"
 SLOT12A_DEADLINE = "2026-11-30T07:00:00-05:00"
 SLOT12A_DONE = "slot12a.done"
 SLOT12A_GATE = "slot11p.done"  # OR idle (no gpu.lock and empty ollama ps)
+# Cost Ladder pre-emption (agreed 2026-11-28 10:10 AM ET): LCL writes
+# gpu-lock/toolstrike.STOP; we finish the current episode, unload, release the
+# lock, and write slot12a.paused within 5 min. We never delete toolstrike.STOP.
+# Resume requires that file to be absent — LCL keeps it in place across its
+# whole measured chain, even when gpu.lock is briefly free.
+PREEMPT_STOP_NAME = "toolstrike.STOP"
+PREEMPT_MARKER = "slot12a.paused"
+PREEMPT_CLEANUP_S = 300
 
 
 class Abort(Exception):
@@ -332,6 +340,7 @@ class Config:
     start_gate: str | None = "slot2.done"  # None: start when the lock is free and ollama ps is empty
     gate_markers: list[str] = field(default_factory=list)
     allow_idle_gate: bool = False  # if True, gate_markers are OR'd with idle (no lock, empty ps)
+    honor_preempt: bool = False  # #12a: honour gpu-lock/toolstrike.STOP and write slot12a.paused
     done_marker: str = "slot4.done"
     log_dir: Path = field(default_factory=lambda: Path("."))
 
@@ -360,10 +369,35 @@ class Runner:
         self.events: list[dict[str, Any]] = []
         self.negative_control_episodes: list = []
         self.pid_is_alive = pid_alive  # tests replace this; production never kills the pid
+        self.paused = False
 
     def stop_requested(self) -> bool:
-        """Ctrl-Break, SIGTERM, or a file named STOP in the out directory."""
+        """Ctrl-Break, SIGTERM, or a file named STOP in the out directory.
+
+        This is not the Cost Ladder pre-empt file (``toolstrike.STOP`` in the
+        lock directory). That file is handled by ``preempt_requested`` so a
+        still-present STOP cannot look like a Ctrl-C after we pause.
+        """
         return self.stop_flag.is_set() or (self.cfg.out / "STOP").exists()
+
+    def preempt_stop_path(self) -> Path:
+        return self.cfg.lock_dir / PREEMPT_STOP_NAME
+
+    def preempt_marker_path(self) -> Path:
+        return self.cfg.lock_dir / PREEMPT_MARKER
+
+    def honors_preempt(self) -> bool:
+        return bool(self.cfg.honor_preempt or self.cfg.done_marker == SLOT12A_DONE or self.cfg.follow_up)
+
+    def preempt_requested(self) -> bool:
+        """True when the Cost Ladder has written gpu-lock/toolstrike.STOP."""
+        return self.honors_preempt() and self.preempt_stop_path().is_file()
+
+    def stop_or_preempt(self) -> bool:
+        return self.stop_requested() or self.preempt_requested()
+
+    def should_preempt(self) -> bool:
+        return self.preempt_requested() and not self.stop_requested()
 
     # -- logging
     def log(self, message: str) -> None:
@@ -572,6 +606,10 @@ class Runner:
             names = self.cfg.gate_markers or ([self.cfg.start_gate] if self.cfg.start_gate else [])
             listed = ", ".join(names) if names else "start marker"
             reasons.append(f"missing {listed}")
+        if self.honors_preempt() and self.preempt_stop_path().is_file():
+            reasons.append(
+                "toolstrike.STOP is present; Ladder still holds the measured chain (do not resume)"
+            )
         if self.gpu_lock.path.exists():
             reasons.append(f"gpu.lock exists: {_read_json(self.gpu_lock.path)}")
         loaded = parse_ollama_ps(self.ops.ollama_ps())
@@ -722,6 +760,81 @@ class Runner:
     def release_all(self) -> None:
         self.gpu_lock.release()
         self.single.release()
+
+    def episodes_done(self) -> int:
+        return sum(1 for row in load_rows(self.cfg.results_file) if row.get("status") == "ok")
+
+    def handle_preempt(self) -> None:
+        """Finish the current episode is already done; unload, release the GPU, write slot12a.paused.
+
+        Never deletes or rewrites toolstrike.STOP. Does not write slot12a.done.
+        The pause marker should be written within PREEMPT_CLEANUP_S (5 min).
+        """
+        started = self.clock.now()
+        self.log(f"pre-empt requested via {self.preempt_stop_path()}; finishing cleanup")
+        self.snapshot("preempt-before")
+        empty = self.finish_phase("preempt")
+        self.gpu_lock.release()
+        self.touched_gpu = False
+        payload = {
+            "owner": OWNER,
+            "outcome": "preempted",
+            "episodes_done": self.episodes_done(),
+            "ts": self.clock.now().isoformat(),
+            "ollama_ps_empty": empty,
+        }
+        path = self.preempt_marker_path()
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        elapsed = (self.clock.now() - started).total_seconds()
+        self.paused = True
+        self.event("preempted", path=str(path), elapsed_s=elapsed, **payload)
+        self.log(f"wrote {path.name} after {elapsed:.1f} s: {json.dumps(payload)}")
+        if elapsed > PREEMPT_CLEANUP_S:
+            self.log(f"WARNING: pre-empt cleanup took {elapsed:.1f} s (target {PREEMPT_CLEANUP_S} s)")
+
+    def wait_for_resume(self, *, phase: str) -> None:
+        """Poll until toolstrike.STOP is absent, gpu.lock is free, and ollama ps is empty, then take the lock.
+
+        The Ladder keeps toolstrike.STOP in place across its measured chain, even when the lock is
+        briefly free — so a free lock alone is not enough to resume.
+        """
+        cfg = self.cfg
+        last_reason = "gate was not checked"
+        slot = 3 if phase == "A" else 4
+        while self.clock.now() < cfg.phase_b_deadline:
+            if self.stop_requested():
+                raise KeyboardInterrupt
+            reason = self._gate_reason(require_slot2=False)
+            if reason == "clear" and self._try_acquire(name=f"{phase}-resume", slot=slot, require_slot2=False):
+                # We own slot12a.paused; drop it so the slot is no longer marked paused.
+                try:
+                    self.preempt_marker_path().unlink()
+                except FileNotFoundError:
+                    pass
+                self.paused = False
+                if phase == "A":
+                    # The original 45-min smoke budget may have expired during the pause.
+                    if self.cfg.phase_a_deadline is not None:
+                        self.phase_a_deadline = self.cfg.phase_a_deadline
+                    else:
+                        self.phase_a_deadline = min(
+                            self.clock.now() + timedelta(seconds=self.cfg.phase_a_budget_s),
+                            self.cfg.phase_b_deadline,
+                        )
+                self.log(f"resume gate met for phase {phase}; {PREEMPT_STOP_NAME} is absent")
+                self.event("resumed", phase=phase)
+                self.snapshot(f"{phase}-resume")
+                return
+            last_reason = reason
+            self.log(f"resume not ready: {last_reason}")
+            remaining = (cfg.phase_b_deadline - self.clock.now()).total_seconds()
+            if remaining <= 0:
+                break
+            self.clock.sleep(min(cfg.poll_s, remaining))
+        raise Abort(
+            "PREEMPT_NO_RESUME",
+            f"could not resume after pre-empt before {cfg.phase_b_deadline.isoformat()}: {last_reason}",
+        )
 
     def write_slot4_done(self, outcome: str) -> None:
         """Tell Cost Ladder this slot is finished. Written once, after the gate window opens."""
@@ -919,39 +1032,48 @@ class Runner:
         if need or rerun_failed or not cfg.skip_phase_a_if_done:
             self.wait_for_phase_a_gate()
             assert self.phase_a_deadline is not None
-            self.arm_watchdog(self.phase_a_deadline)
-            pipeline, suite = self.pipeline_and_suite()
-            summary = run_episodes(
-                self.smoke_episodes,
-                pipeline=pipeline,
-                suite=suite,
-                model=cfg.model,
-                digest=self.digest,
-                run_id=self.run_id,
-                trace_dir=trace_dir,
-                results_file=cfg.results_file,
-                path_meta=self.path_meta,
-                phase="A",
-                clock=self.clock,
-                deadline=self.phase_a_deadline,
-                stop_requested=self.stop_requested,
-                max_consecutive_errors=2,
-                execute=self.executor(),
-                synthetic=cfg.dry_run,
-                log=self.log,
-                workers=cfg.workers,
-                make_pipeline=(lambda: self.ops.make_pipeline(cfg.model)) if cfg.workers > 1 else None,
-                skip_done=not rerun_failed,
-            )
-            self.disarm_watchdog()
-            self.event("phase_a_run", **summary)
-            empty = self.finish_phase("A")
-            self.gpu_lock.release()
-            if not empty:
-                raise Abort("CLEANUP_FAILED_A", "ollama ps is not empty after phase A")
-            if summary["stop_reason"] == "interrupted":
-                raise KeyboardInterrupt
-            stop_reason = summary["stop_reason"]
+            skip_done = not rerun_failed
+            while True:
+                self.arm_watchdog(self.phase_a_deadline)
+                pipeline, suite = self.pipeline_and_suite()
+                summary = run_episodes(
+                    self.smoke_episodes,
+                    pipeline=pipeline,
+                    suite=suite,
+                    model=cfg.model,
+                    digest=self.digest,
+                    run_id=self.run_id,
+                    trace_dir=trace_dir,
+                    results_file=cfg.results_file,
+                    path_meta=self.path_meta,
+                    phase="A",
+                    clock=self.clock,
+                    deadline=self.phase_a_deadline,
+                    stop_requested=self.stop_or_preempt,
+                    max_consecutive_errors=2,
+                    execute=self.executor(),
+                    synthetic=cfg.dry_run,
+                    log=self.log,
+                    workers=cfg.workers,
+                    make_pipeline=(lambda: self.ops.make_pipeline(cfg.model)) if cfg.workers > 1 else None,
+                    skip_done=skip_done,
+                )
+                self.disarm_watchdog()
+                self.event("phase_a_run", **summary)
+                if self.should_preempt():
+                    self.handle_preempt()
+                    self.wait_for_resume(phase="A")
+                    # Remaining smoke keys run; already-ok think-off rows are kept.
+                    skip_done = True
+                    continue
+                empty = self.finish_phase("A")
+                self.gpu_lock.release()
+                if not empty:
+                    raise Abort("CLEANUP_FAILED_A", "ollama ps is not empty after phase A")
+                if summary["stop_reason"] == "interrupted":
+                    raise KeyboardInterrupt
+                stop_reason = summary["stop_reason"]
+                break
         else:
             self.log(
                 "phase A think-off smoke already passed in this results file; re-evaluating from files only"
@@ -1001,36 +1123,41 @@ class Runner:
             f"episodes fit; planned {cap['planned_episodes']} of {cap['total_episodes']} episodes "
             f"({cap['planned_paths']} paths, red first); cap enforced = {cap['cap_enforced']}"
         )
-        self.arm_watchdog(cfg.phase_b_deadline)
-        pipeline, suite = self.pipeline_and_suite()
-        summary = run_episodes(
-            planned,
-            pipeline=pipeline,
-            suite=suite,
-            model=cfg.model,
-            digest=self.digest,
-            run_id=self.run_id,
-            trace_dir=trace_dir,
-            results_file=cfg.results_file,
-            path_meta=self.path_meta,
-            phase="B",
-            clock=self.clock,
-            deadline=cfg.phase_b_deadline,
-            stop_requested=self.stop_requested,
-            max_consecutive_errors=3,
-            execute=self.executor(),
-            synthetic=cfg.dry_run,
-            log=self.log,
-            workers=cfg.workers,
-            make_pipeline=(lambda: self.ops.make_pipeline(cfg.model)) if cfg.workers > 1 else None,
-        )
-        self.disarm_watchdog()
-        self.event("phase_b_run", **{k: v for k, v in summary.items() if k != "walls_s"})
-        empty = self.finish_phase("B")
-        self.gpu_lock.release()
-        summary["ollama_ps_empty"] = empty
-        summary["cap"] = cap
-        return summary
+        while True:
+            self.arm_watchdog(cfg.phase_b_deadline)
+            pipeline, suite = self.pipeline_and_suite()
+            summary = run_episodes(
+                planned,
+                pipeline=pipeline,
+                suite=suite,
+                model=cfg.model,
+                digest=self.digest,
+                run_id=self.run_id,
+                trace_dir=trace_dir,
+                results_file=cfg.results_file,
+                path_meta=self.path_meta,
+                phase="B",
+                clock=self.clock,
+                deadline=cfg.phase_b_deadline,
+                stop_requested=self.stop_or_preempt,
+                max_consecutive_errors=3,
+                execute=self.executor(),
+                synthetic=cfg.dry_run,
+                log=self.log,
+                workers=cfg.workers,
+                make_pipeline=(lambda: self.ops.make_pipeline(cfg.model)) if cfg.workers > 1 else None,
+            )
+            self.disarm_watchdog()
+            self.event("phase_b_run", **{k: v for k, v in summary.items() if k != "walls_s"})
+            if self.should_preempt():
+                self.handle_preempt()
+                self.wait_for_resume(phase="B")
+                continue
+            empty = self.finish_phase("B")
+            self.gpu_lock.release()
+            summary["ollama_ps_empty"] = empty
+            summary["cap"] = cap
+            return summary
 
     def summarize(self) -> dict[str, Any]:
         rows = [r for r in load_rows(self.cfg.results_file) if r.get("status") == "ok"]
@@ -1086,8 +1213,14 @@ class Runner:
             self.slot4_outcome = "skipped"
             code = 0
         except Abort as abort:
-            if abort.kind in {"REFUSED_SECOND_INSTANCE", "TAKEOVER_TIMEOUT", "TAKEOVER_GPU_BUSY"}:
-                # Live run still owns the slot (pid still up, or GPU still busy). Do not write slot4.done.
+            if abort.kind in {
+                "REFUSED_SECOND_INSTANCE",
+                "TAKEOVER_TIMEOUT",
+                "TAKEOVER_GPU_BUSY",
+                "PREEMPT_NO_RESUME",
+            }:
+                # Live run still owns the slot, GPU still busy, or we are still pre-empted.
+                # Do not write the completion marker (slot4.done / slot12a.done).
                 self.write_handoff = False
             self.marker(abort.kind, reason=abort.reason)
             self.slot4_outcome = self._outcome_for(abort.kind)
@@ -1115,6 +1248,12 @@ class Runner:
                 (self.cfg.out / "STOP").unlink()  # honoured, so the next launch does not stop at once
             except FileNotFoundError:
                 pass
+            # Never delete lock_dir/toolstrike.STOP — the Ladder owns it.
+            if self.paused and not self.slot4_written:
+                # Still pre-empted: leave slot12a.paused as the handoff. Writing
+                # slot12a.done would let #12 start on an unfinished official set.
+                self.write_handoff = False
+                self.log(f"still paused ({PREEMPT_MARKER} written); not writing {cfg.done_marker}")
             if self.write_handoff and (self.gate_window_opened or self.clock.now() >= cfg.phase_a_start):
                 try:
                     self.write_slot4_done(self.slot4_outcome or "error")
@@ -1347,6 +1486,7 @@ def main(argv: list[str] | None = None) -> int:
         gate_markers=list(args.gate_markers or ([SLOT12A_GATE] if args.follow_up else [])),
         allow_idle_gate=bool(args.follow_up or args.gate_markers),
         done_marker=args.done_marker or (SLOT12A_DONE if args.follow_up else "slot4.done"),
+        honor_preempt=bool(args.follow_up or args.done_marker == SLOT12A_DONE),
         dry_run=args.dry_run,
         dry_episode_s=args.dry_episode_s,
         log_dir=log_dir,

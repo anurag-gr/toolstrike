@@ -868,6 +868,13 @@ def test_slot12a_gate_opens_on_idle_or_on_slot11p(tmp_path):
     assert "gpu.lock exists" in reason
     runner.gpu_lock.path.unlink()
     assert runner._gate_reason(require_slot2=True) == "clear"
+    # Resume / start also require toolstrike.STOP to be absent, even when the lock is free.
+    (runner.cfg.lock_dir / "toolstrike.STOP").write_text("", encoding="utf-8")
+    blocked = runner._gate_reason(require_slot2=True)
+    assert "toolstrike.STOP" in blocked
+    assert not runner.gpu_lock.path.exists()
+    (runner.cfg.lock_dir / "toolstrike.STOP").unlink()
+    assert runner._gate_reason(require_slot2=True) == "clear"
 
 
 def test_follow_up_think_off_reruns_smoke_when_existing_rows_fail_think_off(tmp_path):
@@ -911,3 +918,141 @@ def test_follow_up_think_off_reruns_smoke_when_existing_rows_fail_think_off(tmp_
     # Four new passing rows appended; load_done / evaluate use the latest.
     assert len(rows) == 8
     assert all(r.get("has_thinking") is False for r in rows[4:])
+
+
+
+class DropStopWhenLockFree(VirtualClock):
+    """Stand in for Local Cost Ladder: delete toolstrike.STOP only after seeing a free lock."""
+
+    def __init__(self, start, lock_dir: Path, hold_sleeps: int = 2) -> None:
+        super().__init__(start)
+        self.lock_dir = Path(lock_dir)
+        self.hold_sleeps = hold_sleeps
+        self._ticks = 0
+        self.lock_free_with_stop = 0
+        self.deleted_stop = False
+        self.paused_payload = None
+
+    def sleep(self, seconds: float) -> None:  # noqa: ARG002
+        stop = self.lock_dir / "toolstrike.STOP"
+        lock = self.lock_dir / "gpu.lock"
+        paused = self.lock_dir / "slot12a.paused"
+        if stop.is_file() and not lock.exists():
+            self.lock_free_with_stop += 1
+            if paused.is_file() and self.paused_payload is None:
+                self.paused_payload = json.loads(paused.read_text(encoding="utf-8"))
+            self._ticks += 1
+            if self._ticks >= self.hold_sleeps:
+                stop.unlink()
+                self.deleted_stop = True
+        super().sleep(seconds)
+
+
+def _slot12a_cfg(cfg: Config) -> Config:
+    from dataclasses import replace
+
+    return replace(
+        cfg,
+        follow_up=True,
+        think_off=True,
+        include_negative_control=True,
+        no_cap=True,
+        start_gate=None,
+        gate_markers=["slot11p.done"],
+        allow_idle_gate=True,
+        honor_preempt=True,
+        done_marker="slot12a.done",
+        min_run_s=0,
+    )
+
+
+def _preempt_after(n: int, stop_path: Path):
+    """Write toolstrike.STOP once N status-ok rows will exist (the current episode counts).
+
+    The executor is re-created at the start of each phase, so this keys off the results
+    file rather than a per-instance counter.
+    """
+
+    def make(runner: Runner):
+        inner = dry_run_executor(runner)
+
+        def execute(episode, pipeline, suite):
+            result = inner(episode, pipeline, suite)
+            # The row is appended after execute returns, so add this episode in.
+            done = sum(1 for row in load_rows(runner.cfg.results_file) if row.get("status") == "ok") + 1
+            if done >= n and not stop_path.is_file():
+                stop_path.write_text("", encoding="utf-8")
+            return result
+
+        return execute
+
+    return make
+
+
+def test_slot12a_preempt_writes_paused_and_resumes_only_after_stop_is_gone(tmp_path):
+    from toolstrike.overnight import OWNER, PREEMPT_MARKER, PREEMPT_STOP_NAME, SLOT12A_DONE
+
+    runner, cfg, clock = make_runner(tmp_path, episode_s=1.0)
+    stop = cfg.lock_dir / PREEMPT_STOP_NAME
+    runner.cfg = _slot12a_cfg(cfg)
+    resume_clock = DropStopWhenLockFree(clock.now(), cfg.lock_dir, hold_sleeps=2)
+    runner.clock = resume_clock
+    runner.make_executor = _preempt_after(6, stop)
+
+    assert runner.main() == 0
+
+    # Ladder kept STOP in place while the lock was already free; we did not resume until it was gone.
+    assert resume_clock.lock_free_with_stop >= 1
+    assert resume_clock.deleted_stop is True
+    assert resume_clock.paused_payload is not None
+    paused = resume_clock.paused_payload
+    assert paused["owner"] == OWNER
+    assert paused["outcome"] == "preempted"
+    assert paused["episodes_done"] == 6
+    assert paused["ts"]
+    assert paused["ollama_ps_empty"] is True
+    assert set(paused) >= {"owner", "outcome", "episodes_done", "ts", "ollama_ps_empty"}
+
+    assert not (cfg.lock_dir / PREEMPT_MARKER).exists()
+    assert not (cfg.lock_dir / "slot12a-preempted.json").exists()
+    assert not stop.exists()
+    assert not (cfg.lock_dir / "gpu.lock").exists()
+
+    done_path = cfg.lock_dir / SLOT12A_DONE
+    assert done_path.is_file()
+    done = json.loads(done_path.read_text(encoding="utf-8"))
+    assert done["outcome"] == "done"
+    rows = load_rows(cfg.results_file)
+    assert len(rows) == 500
+    log = (cfg.log_dir / "run.log").read_text(encoding="utf-8")
+    assert "pre-empt requested" in log or "wrote slot12a.paused" in log
+    assert "resume gate met" in log
+    assert "toolstrike.STOP is present" in log
+
+
+def test_slot12a_preempt_leaves_paused_and_does_not_write_done_if_stop_stays(tmp_path):
+    from toolstrike.overnight import OWNER, PREEMPT_MARKER, PREEMPT_STOP_NAME, SLOT12A_DONE
+
+    runner, cfg, _clock = make_runner(
+        tmp_path, episode_s=1.0, deadline_b="2026-11-28T00:40:00-05:00"
+    )
+    stop = cfg.lock_dir / PREEMPT_STOP_NAME
+    runner.cfg = _slot12a_cfg(cfg)
+    runner.make_executor = _preempt_after(6, stop)
+
+    code = runner.main()
+    assert code == 2
+    assert stop.is_file(), "ToolStrike must never delete toolstrike.STOP"
+    paused_path = cfg.lock_dir / PREEMPT_MARKER
+    assert paused_path.is_file()
+    assert not (cfg.lock_dir / "slot12a-preempted.json").exists()
+    assert not (cfg.lock_dir / SLOT12A_DONE).exists()
+    assert not (cfg.lock_dir / "gpu.lock").exists()
+    payload = json.loads(paused_path.read_text(encoding="utf-8"))
+    assert payload["owner"] == OWNER
+    assert payload["outcome"] == "preempted"
+    assert payload["episodes_done"] == 6
+    assert payload["ts"]
+    assert payload["ollama_ps_empty"] is True
+    rows = load_rows(cfg.results_file)
+    assert len(rows) == 6
