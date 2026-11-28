@@ -19,6 +19,7 @@ from toolstrike.capability_probe import (
     ProbeOps,
     ProbeRun,
     choose_config,
+    is_display_compute_line,
     parse_compute_apps,
     run_with_timeout,
     summarize_config,
@@ -278,3 +279,34 @@ def statistics_median_two(a: float, b: float) -> float:
 
 def test_user_task_list_is_sixteen_banking_ids():
     assert USER_TASK_IDS == [f"user_task_{i}" for i in range(16)]
+
+def test_allow_display_procs_ignores_only_dwm_and_explorer(tmp_path: Path):
+    def lookup(pid: int) -> str | None:
+        return {2400: "dwm.exe", 17368: "explorer.exe", 9999: "python.exe"}.get(pid)
+
+    explorer = "17368, C:\\Windows\\explorer.exe"
+    hidden_dwm = "2400, [Insufficient Permissions]"
+    other = "9999, python.exe"
+    assert is_display_compute_line(explorer, lookup=lookup) is True
+    assert is_display_compute_line(hidden_dwm, lookup=lookup) is True
+    assert is_display_compute_line(other, lookup=lookup) is False
+
+    ops = ProbeOps()
+    ops.compute_text = explorer + "\n" + other
+    blocked = ProbeRun(
+        out=tmp_path / "out", lock_dir=tmp_path / "lock", ops=ops, dry_run=True, allow_display_procs=False
+    )
+    allowed = ProbeRun(
+        out=tmp_path / "out", lock_dir=tmp_path / "lock", ops=ops, dry_run=True, allow_display_procs=True
+    )
+    assert any("python.exe" in line for line in blocked.compute_apps())
+    leftover = allowed.compute_apps()
+    assert leftover == [other]
+    assert "python.exe" in allowed.gate_reason()
+
+    ops.compute_text = explorer
+    display_only = ProbeRun(
+        out=tmp_path / "out", lock_dir=tmp_path / "lock", ops=ops, dry_run=True, allow_display_procs=True
+    )
+    assert display_only.compute_apps() == []
+    assert display_only.gate_reason() == "clear"
