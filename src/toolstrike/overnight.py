@@ -66,8 +66,11 @@ DEFAULTS = {
 MIN_RUN_S = 6300  # 1 h 45 min: the shortest phase B window that is still worth a start (07:15 - 05:30)
 PHASE_A_BUDGET_S = 1800  # no new smoke episode starts later than this after the phase A lock is taken
 # Fallback #12a (if the tonight think-off relaunch is not approved by 7 AM ET Sat).
-SLOT12A_START = "2026-11-28T20:00:00-05:00"
+SLOT12A_START = "2026-11-28T20:00:00-05:00"  # legacy earliest start; --start-now is the default
 SLOT12A_DEADLINE = "2026-11-30T07:00:00-05:00"
+# Virtual "now" for a --dry-run of an immediate #12a start: mid-morning Saturday,
+# before the legacy 20:00 window, so the log can prove there was no 8 PM wait.
+SLOT12A_DRY_NOW = "2026-11-28T10:20:00-05:00"
 SLOT12A_DONE = "slot12a.done"
 SLOT12A_GATE = "slot11p.done"  # OR idle (no gpu.lock and empty ollama ps)
 # Cost Ladder pre-emption (agreed 2026-11-28 10:10 AM ET): LCL writes
@@ -1254,6 +1257,17 @@ class Runner:
                 # slot12a.done would let #12 start on an unfinished official set.
                 self.write_handoff = False
                 self.log(f"still paused ({PREEMPT_MARKER} written); not writing {cfg.done_marker}")
+            if (
+                self.write_handoff
+                and cfg.done_marker == SLOT12A_DONE
+                and (self.slot4_outcome or "error") != "done"
+            ):
+                # slot12a.done is written only on completion of the official 500.
+                self.write_handoff = False
+                self.log(
+                    f"not writing {cfg.done_marker}: outcome={self.slot4_outcome} "
+                    "(written only on completion)"
+                )
             if self.write_handoff and (self.gate_window_opened or self.clock.now() >= cfg.phase_a_start):
                 try:
                     self.write_slot4_done(self.slot4_outcome or "error")
@@ -1329,6 +1343,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="no new episode starts at or after this time (needs a UTC offset)",
     )
     parser.add_argument("--phase-a-start", type=parse_time, default=None, help="default: launch time")
+    parser.add_argument(
+        "--start-now",
+        action="store_true",
+        help="open the phase A gate at launch time (no wait for the legacy Sat 20:00 #12a window). "
+        "Give-up and the hard stop are unchanged. Incompatible with --phase-a-start.",
+    )
     parser.add_argument(
         "--phase-a-gate-deadline",
         type=parse_time,
@@ -1426,11 +1446,14 @@ def main(argv: list[str] | None = None) -> int:
     root = (args.repo_root or find_repo_root()).resolve()
     out = (args.out or (root / "out" / "overnight")).resolve()
     stamp = time.strftime("%Y%m%d-%H%M%S")
+    if args.start_now and args.phase_a_start is not None:
+        raise SystemExit("error: --start-now and --phase-a-start cannot be used together")
     phase_a_start = args.phase_a_start
     phase_b_deadline = args.phase_b_deadline
+    # #12a defaults: start immediately (launch time / --start-now). The legacy
+    # Sat 20:00 earliest start is used only when --phase-a-start is passed.
+    # Give-up and the Mon 07:00 hard stop are unchanged.
     if args.follow_up and args.think_off:
-        if phase_a_start is None:
-            phase_a_start = parse_time(SLOT12A_START)
         if phase_b_deadline == parse_time(DEFAULTS["phase_b_deadline"]):
             phase_b_deadline = parse_time(SLOT12A_DEADLINE)
     if args.dry_run:
@@ -1439,8 +1462,17 @@ def main(argv: list[str] | None = None) -> int:
         results_name = RAW_NOTHINK_NAME if args.think_off else RAW_NAME
         results_file = out / "results" / "raw" / ("SYNTHETIC-" + results_name)
         ops: Any = FakeOps()
-        dry_start = phase_a_start or (phase_b_deadline - timedelta(hours=6))
-        clock: Any = VirtualClock(dry_start - timedelta(minutes=5))
+        immediate = phase_a_start is None and (
+            args.start_now or (args.follow_up and args.think_off)
+        )
+        if immediate:
+            # Launch-time start: the virtual clock is already at Saturday 10:20,
+            # so wait_until is a no-op and the log cannot show a 20:00 wait.
+            dry_start = parse_time(SLOT12A_DRY_NOW)
+            clock: Any = VirtualClock(dry_start)
+        else:
+            dry_start = phase_a_start or (phase_b_deadline - timedelta(hours=6))
+            clock = VirtualClock(dry_start - timedelta(minutes=5))
         # A setup dry-run should exercise the happy path. It plants a SYNTHETIC slot2.done
         # in the dry-run lock folder only, never under %USERPROFILE%\gpu-lock.
         lock_dir.mkdir(parents=True, exist_ok=True)

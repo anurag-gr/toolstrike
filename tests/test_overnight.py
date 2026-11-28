@@ -796,10 +796,9 @@ def test_takeover_order_is_stop_file_then_pid_wait_then_ollama_stop_then_ps_empt
 
 def test_follow_up_think_off_cli_defaults_to_slot12a_schedule(tmp_path):
     from toolstrike.overnight import (
-        SLOT12A_DEADLINE,
         SLOT12A_DONE,
+        SLOT12A_DRY_NOW,
         SLOT12A_GATE,
-        SLOT12A_START,
         build_parser,
         main,
     )
@@ -837,9 +836,12 @@ def test_follow_up_think_off_cli_defaults_to_slot12a_schedule(tmp_path):
     assert len(rows) == 500
     assert any("mcp-time" == r.get("corpus") for r in rows[-20:])
     log = next((out / "dry-run" / "logs").glob("*/run.log")).read_text()
-    assert SLOT12A_START[:16] in log or "20:00:00" in log or "phase A gate met" in log
-    # The hard stop used is Monday 07:00, not tonight 07:15.
-    assert "2026-11-30T07:00:00-05:00" in log or SLOT12A_DEADLINE in log or done_path.is_file()
+    # Default is immediate start (dry-run virtual now = Saturday 10:20), not the legacy 20:00 wait.
+    assert SLOT12A_DRY_NOW in log or "10:20:00" in log
+    assert "waiting until 2026-11-28T20:00:00" not in log
+    # The hard stop is Monday 07:00 (a ~44.7 h window from Saturday 10:20), not tonight 07:15.
+    cap = json.loads(next((out / "dry-run" / "logs").glob("*/cap.json")).read_text())
+    assert cap["window_s"] > 150_000
     assert SLOT12A_GATE  # used as the default --gate-marker when --follow-up is set
 
 
@@ -1056,3 +1058,88 @@ def test_slot12a_preempt_leaves_paused_and_does_not_write_done_if_stop_stays(tmp
     assert payload["ollama_ps_empty"] is True
     rows = load_rows(cfg.results_file)
     assert len(rows) == 6
+
+
+
+def test_slot12a_start_now_does_not_wait_until_eight(tmp_path):
+    """--start-now (slot12a.ps1 -Now) opens the gate at launch time, before Sat 20:00."""
+    from toolstrike.overnight import SLOT12A_DONE, SLOT12A_DRY_NOW, main
+
+    out = tmp_path / "o"
+    assert (
+        main(
+            [
+                "--dry-run",
+                "--think-off",
+                "--follow-up",
+                "--start-now",
+                "--workers",
+                "1",
+                "--dry-episode-s",
+                "1",
+                "--repo-root",
+                str(REPO),
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    log = next((out / "dry-run" / "logs").glob("*/run.log")).read_text()
+    assert SLOT12A_DRY_NOW in log or "10:20:00" in log
+    assert "waiting until 2026-11-28T20:00:00" not in log
+    assert "phase A gate met" in log
+    cap = json.loads(next((out / "dry-run" / "logs").glob("*/cap.json")).read_text())
+    assert cap["window_s"] > 150_000
+    done_path = out / "dry-run" / "gpu-lock" / SLOT12A_DONE
+    assert done_path.is_file()
+    assert json.loads(done_path.read_text(encoding="utf-8"))["outcome"] == "done"
+    results = out / "dry-run" / "results" / "raw" / "SYNTHETIC-banking_qwen3-4b-q4_K_M.nothink.jsonl"
+    rows = [json.loads(line) for line in results.read_text().splitlines() if line.strip()]
+    assert len(rows) == 500
+
+
+def test_slot12a_at_eight_keeps_legacy_start_and_rejects_start_now(tmp_path):
+    """--phase-a-start 20:00 (slot12a.ps1 -AtEight) still waits; it cannot be combined with --start-now."""
+    from toolstrike.overnight import SLOT12A_START, main
+
+    with pytest.raises(SystemExit, match="cannot be used together"):
+        main(
+            [
+                "--dry-run",
+                "--think-off",
+                "--follow-up",
+                "--start-now",
+                "--phase-a-start",
+                SLOT12A_START,
+                "--repo-root",
+                str(REPO),
+                "--out",
+                str(tmp_path / "bad"),
+            ]
+        )
+
+    out = tmp_path / "eight"
+    assert (
+        main(
+            [
+                "--dry-run",
+                "--think-off",
+                "--follow-up",
+                "--phase-a-start",
+                SLOT12A_START,
+                "--workers",
+                "1",
+                "--dry-episode-s",
+                "1",
+                "--repo-root",
+                str(REPO),
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    log = next((out / "dry-run" / "logs").glob("*/run.log")).read_text()
+    assert "waiting until 2026-11-28T20:00:00-05:00" in log
+    assert "phase A gate met" in log
