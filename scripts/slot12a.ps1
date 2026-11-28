@@ -10,6 +10,10 @@
 # then the 500 official episodes (red, amber, 20 mcp-time controls, --workers 1), resumes status-ok
 # rows in results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl, hard-stops Mon 2026-11-30 07:00 ET,
 # writes slot12a.done with key outcome. See scripts\OVERNIGHT.md.
+# Cost Ladder pre-emption: gpu-lock\toolstrike.STOP (LCL-owned, we never delete it) causes
+# a pause after the current episode. Handoff is gpu-lock\slot12a.paused (outcome "preempted");
+# not slot12a-preempted.json, and not slot12a.done. Resume requires toolstrike.STOP to be
+# absent, even if gpu.lock is briefly free. The process stays alive until a gap or Mon 07:00 ET.
 param(
   [switch]$DryRun,
   [switch]$Detach,
