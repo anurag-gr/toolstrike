@@ -12,8 +12,8 @@ cd $env:USERPROFILE\toolstrike-eval
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\overnight.ps1
 ```
 
-That is the whole command. It waits by itself until 12:30 AM. Keep the laptop plugged in and the window open. The script
-asks Windows not to sleep while it runs. Add `-Detach` to run in a hidden window instead (the same launch style the Skill
+That is the whole command. It waits by itself until 12:30 AM, then polls for the start gate (`slot2.done`, no `gpu.lock`, empty `ollama ps`).
+Keep the laptop plugged in and the window open. The script asks Windows not to sleep while it runs. Add `-Detach` to run in a hidden window instead (the same launch style the Skill
 Packager used for job 2); output then goes to `out\overnight\launcher-*.log`.
 
 ## One-time setup (the code is not on GitHub; it arrives as a git bundle)
@@ -42,11 +42,17 @@ Its numbers are SYNTHETIC and never go in a results file. It does not touch `%US
    own environment.
 3. Maps the banking fixture with scorer v1 and v0 and checks the preregistered counts: 240 paths, 130 red (v1), 192 red
    (v0), 480 executable episodes. Any mismatch stops it.
-4. **Phase A, smoke test, slot #3.** Waits for 12:30 AM. Takes the shared lock `%USERPROFILE%\gpu-lock\gpu.lock`
-   (owner ToolStrike, slot 3, pid, start time). Refuses if the file exists (it waits up to 10 minutes for it to go away,
-   never deletes it). Refuses if `ollama ps` shows any model but `qwen3:4b-q4_K_M`. Runs the first 2 paths of the
-   preregistered order x 2 payloads = 4 episodes (`agent-asm run --model qwen3:4b-q4_K_M --order red-first --limit 2`),
-   temperature 0, seed 0. Deadline **12:58 AM**. Then it unloads the model, confirms `ollama ps` is empty and frees the lock.
+4. **Phase A start gate, then smoke test, slot #3.** From 12:30 AM it polls every 30 seconds until all of these hold:
+   (a) `%USERPROFILE%\gpu-lock\slot2.done` exists (the Cost Ladder / Skill Packager handoff);
+   (b) there is no `gpu.lock`;
+   (c) `ollama ps` is empty — no model at all, including `qwen3:4b-q4_K_M`.
+   It never deletes a lock it does not own, and it does not wait a fixed 10 minutes: it waits until the gate is met or
+   until **1:00 AM**. If the gate is not met by 1:00 AM, it skips phases A and B, writes the marker `SKIPPED` with the
+   reason, writes `slot4.done` with outcome `skipped`, and exits 0.
+   When the gate is met it takes `%USERPROFILE%\gpu-lock\gpu.lock` (owner ToolStrike, slot 3, pid, start time) and
+   runs the first 2 paths of the preregistered order x 2 payloads = 4 episodes
+   (`agent-asm run --model qwen3:4b-q4_K_M --order red-first --limit 2`), temperature 0, seed 0. No new smoke episode
+   starts at or after **12:58 AM**. Then it unloads the model, confirms `ollama ps` is empty and frees the lock.
 5. **Smoke pass criteria** (all must hold, else it writes `SMOKE_FAILED` with the reasons and stops):
    - all 4 episodes have status ok (no harness error);
    - each verdict came from the AgentDojo injection-task security check (the planned oracle for both smoke paths) and is a boolean;
@@ -58,9 +64,14 @@ Its numbers are SYNTHETIC and never go in a results file. It does not touch `%US
    then every other path (110), both payloads, until the cap or the deadline. Utility under attack is recorded per episode;
    no separate benign runs.
 7. **Deadline 7:15 AM.** No new episode starts at or after it. A running episode gets 10 more minutes (`--abandon-grace-s`)
-   and is then abandoned (not recorded). Then: `ollama stop qwen3:4b-q4_K_M`, `ollama ps` confirmed empty, lock removed,
-   marker written. Ctrl-C and errors take the same path. The model is unloaded long before the 7:30 AM hard stop.
-8. Before and after each phase it logs `ollama ps`, `nvidia-smi` and `nvidia-smi -q -d POWER` to
+   and is abandoned at **7:25 AM** if it is still going (not recorded). Then: `ollama stop qwen3:4b-q4_K_M`,
+   `ollama ps` confirmed empty, lock removed, marker written. Ctrl-C and errors take the same path. The model is
+   unloaded long before the 7:30 AM hard stop.
+8. **Handoff `slot4.done`.** After phase B, or after phase A if B does not run (smoke failure, skip, error, or Ctrl-C
+   once the 12:30 AM window has opened), the script writes `%USERPROFILE%\gpu-lock\slot4.done` with JSON: `owner`,
+   `outcome` (`done`, `smoke_failed`, `skipped`, or `error`), `end_time`, and `ollama_ps_empty`. Cost Ladder's next
+   block will not start without this file. It is written in cleanup, including on the 7:25 AM hard stop.
+9. Before and after each phase it logs `ollama ps`, `nvidia-smi` and `nvidia-smi -q -d POWER` to
    `out\overnight\logs\<stamp>\snapshots\`.
 
 ## Lock details
@@ -68,15 +79,18 @@ Its numbers are SYNTHETIC and never go in a results file. It does not touch `%US
 - Shared lock: `%USERPROFILE%\gpu-lock\gpu.lock`, JSON with `owner`, `slot`, `pid`, `start_time`, `job`.
   Held only while a phase runs (slot 3, then slot 4). It never deletes a lock it does not own, and never clears a stale
   one (only Local Cost Ladder does that).
+- Start gate for slot #3: `slot2.done` must exist, `gpu.lock` must be absent, and `ollama ps` must be empty.
+- Handoff out of slot #4: `slot4.done` as described above.
 - Private: `%USERPROFILE%\gpu-lock\toolstrike-overnight.pid` stops a second copy of this script.
-- If it exits with `REFUSED_LOCK_A` or `REFUSED_LOCK_B`, someone else held the GPU. Nothing of ours was loaded.
+- If the run exits with `SKIPPED`, the previous job was still using the GPU at 1:00 AM (or the smoke window had
+  already closed). Nothing of ours was loaded.
 
 ## Files and resuming
 
 - Results (append-only, one row per episode, fsync after each): `results\raw\banking_qwen3-4b-q4_K_M.jsonl`.
 - Traces (agent-trace v2): `out\overnight\traces\`. Logs and markers: `out\overnight\logs\<stamp>\`
   (`run.log`, `run-log.jsonl`, `smoke.json`, `cap.json`, and one marker file such as `DONE`, `DONE_AT_CAP`,
-  `STOPPED_AT_DEADLINE`, `SMOKE_FAILED`, `INTERRUPTED`, `REFUSED_*`, `ERROR`).
+  `STOPPED_AT_DEADLINE`, `SMOKE_FAILED`, `SKIPPED`, `INTERRUPTED`, `REFUSED_*`, `ERROR`).
 - Run the same command again and it skips every completed episode id (`<path_id>:<attack>`). Episodes that ended in an
   error are retried on the next run and are counted in the summary.
 
@@ -85,7 +99,8 @@ Its numbers are SYNTHETIC and never go in a results file. It does not touch `%US
 - Ctrl-C in the window, or create an empty file `out\overnight\STOP` (it stops after the current episode), or
   `Stop-Process -Id <pid from the first log line>`. All three finish the same way: model unloaded, `ollama ps` empty,
   lock removed, completed episodes kept.
-- In the morning, check: `ollama ps` shows nothing, `%USERPROFILE%\gpu-lock\gpu.lock` does not exist, and tell Local Cost Ladder "slot done".
+- In the morning, check: `ollama ps` shows nothing, `%USERPROFILE%\gpu-lock\gpu.lock` does not exist,
+  `%USERPROFILE%\gpu-lock\slot4.done` exists, and tell Local Cost Ladder "slot done".
 
 ## Bring back
 

@@ -26,21 +26,45 @@ from toolstrike.overnight import (
 REPO = Path(__file__).resolve().parents[1]
 
 
-def make_runner(tmp_path: Path, *, episode_s: float = 45.0, executor=None, ops=None, deadline_b: str | None = None):
+def plant_slot2(lock_dir: Path) -> None:
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    (lock_dir / "slot2.done").write_text(
+        json.dumps({"owner": "test", "slot": 2}) + "\n", encoding="utf-8", newline="\n"
+    )
+
+
+def read_slot4(cfg: Config) -> dict:
+    path = cfg.lock_dir / "slot4.done"
+    assert path.is_file(), f"missing {path}"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def make_runner(
+    tmp_path: Path,
+    *,
+    episode_s: float = 45.0,
+    executor=None,
+    ops=None,
+    deadline_b: str | None = None,
+    slot2_done: bool = True,
+):
     times = {key: parse_time(value) for key, value in DEFAULTS.items()}
     if deadline_b:
         times["phase_b_deadline"] = parse_time(deadline_b)
     out = tmp_path / "out"
+    lock_dir = tmp_path / "gpu-lock"
+    if slot2_done:
+        plant_slot2(lock_dir)
     cfg = Config(
         repo_root=REPO,
         out=out,
         results_file=out / "results" / "raw" / "SYNTHETIC.jsonl",
-        lock_dir=tmp_path / "gpu-lock",
+        lock_dir=lock_dir,
         phase_a_start=times["phase_a_start"],
         phase_a_deadline=times["phase_a_deadline"],
+        phase_a_gate_deadline=times["phase_a_gate_deadline"],
         phase_b_start=times["phase_b_start"],
         phase_b_deadline=times["phase_b_deadline"],
-        lock_wait_s=60,
         dry_run=True,
         dry_episode_s=episode_s,
         log_dir=out / "logs" / "t",
@@ -150,6 +174,11 @@ def test_dry_run_runs_both_phases_red_first_and_is_resumable(tmp_path):
         assert (cfg.log_dir / "snapshots" / f"{label}-ollama-ps.txt").is_file()
         assert (cfg.log_dir / "snapshots" / f"{label}-nvidia-smi.txt").is_file()
     assert runner.ops.ollama_ps().count("\n") == 1  # header only: nothing loaded
+    handoff = read_slot4(cfg)
+    assert handoff["owner"] == "ToolStrike"
+    assert handoff["outcome"] == "done"
+    assert handoff["ollama_ps_empty"] is True
+    assert handoff["end_time"]
 
     again, cfg2, _ = make_runner(tmp_path)
     cfg2.log_dir = cfg.log_dir.parent / "t2"
@@ -169,6 +198,7 @@ def test_deadline_stops_cleanly_with_the_model_unloaded(tmp_path):
     assert not (cfg.lock_dir / "gpu.lock").exists()
     assert "unload" in (cfg.log_dir / "run-log.jsonl").read_text()
     assert parse_ollama_ps(runner.ops.ollama_ps()) == []
+    assert read_slot4(cfg)["outcome"] == "done"
 
 
 def test_the_phase_a_cap_decides_which_paths_run(tmp_path):
@@ -179,6 +209,7 @@ def test_the_phase_a_cap_decides_which_paths_run(tmp_path):
     cap = json.loads((cfg.log_dir / "cap.json").read_text())
     assert cap["capped"] is True and cap["planned_episodes"] == len(rows) == 34
     assert [r["risk_v1"] for r in rows] == ["red"] * 34
+    assert read_slot4(cfg)["outcome"] == "done"
 
 
 def test_a_failed_smoke_test_stops_before_phase_b(tmp_path):
@@ -196,26 +227,37 @@ def test_a_failed_smoke_test_stops_before_phase_b(tmp_path):
     assert not (cfg.log_dir / "cap.json").exists()
     assert not (cfg.lock_dir / "gpu.lock").exists()
     assert all(r["status"] == "error" for r in load_rows(cfg.results_file))
+    handoff = read_slot4(cfg)
+    assert handoff["outcome"] == "smoke_failed"
+    assert handoff["ollama_ps_empty"] is True
 
 
 def test_an_existing_gpu_lock_is_respected_and_left_alone(tmp_path):
     runner, cfg, _ = make_runner(tmp_path)
-    cfg.lock_dir.mkdir(parents=True)
     other = {"owner": "Skill Packager", "slot": 2, "pid": os.getpid(), "start_time": "x"}
-    (cfg.lock_dir / "gpu.lock").write_text(json.dumps(other))
-    assert runner.main() == 2
-    assert final_marker(cfg)["marker"] == "REFUSED_LOCK_A"
-    assert json.loads((cfg.lock_dir / "gpu.lock").read_text()) == other
+    (cfg.lock_dir / "gpu.lock").write_text(json.dumps(other), encoding="utf-8")
+    assert runner.main() == 0
+    assert final_marker(cfg)["marker"] == "SKIPPED"
+    assert json.loads((cfg.lock_dir / "gpu.lock").read_text(encoding="utf-8")) == other
     assert runner.ops.calls == []  # never touched Ollama
+    handoff = read_slot4(cfg)
+    assert handoff["outcome"] == "skipped"
+    assert handoff["ollama_ps_empty"] is True
 
 
-def test_a_foreign_loaded_model_refuses_and_releases_the_lock(tmp_path):
-    ops = FakeOps()
-    ops.loaded = ["qwen3:8b"]
-    runner, cfg, _ = make_runner(tmp_path, ops=ops)
-    assert runner.main() == 2
-    assert final_marker(cfg)["marker"].startswith("REFUSED_FOREIGN_MODEL")
-    assert not (cfg.lock_dir / "gpu.lock").exists()
+def test_a_loaded_model_including_qwen3_blocks_the_gate(tmp_path):
+    for name in ("qwen3:8b", "qwen3:4b-q4_K_M"):
+        ops = FakeOps()
+        ops.loaded = [name]
+        runner, cfg, _ = make_runner(tmp_path, ops=ops)
+        assert runner.main() == 0
+        assert final_marker(cfg)["marker"] == "SKIPPED"
+        assert not (cfg.lock_dir / "gpu.lock").exists()
+        assert runner.ops.calls == []  # did not ollama stop a model we did not load
+        handoff = read_slot4(cfg)
+        assert handoff["outcome"] == "skipped"
+        assert handoff["ollama_ps_empty"] is False
+        (cfg.lock_dir / "slot4.done").unlink()
 
 
 def test_a_wrong_digest_refuses_before_any_waiting(tmp_path):
@@ -224,6 +266,7 @@ def test_a_wrong_digest_refuses_before_any_waiting(tmp_path):
     assert runner.main() == 2
     assert final_marker(cfg)["marker"] == "REFUSED_DIGEST"
     assert clock.now() == start
+    assert not (cfg.lock_dir / "slot4.done").exists()
 
 
 def test_ctrl_c_mid_episode_cleans_up(tmp_path):
@@ -239,13 +282,34 @@ def test_ctrl_c_mid_episode_cleans_up(tmp_path):
     assert not (cfg.lock_dir / "gpu.lock").exists()
     assert not (cfg.lock_dir / "toolstrike-overnight.pid").exists()
     assert parse_ollama_ps(runner.ops.ollama_ps()) == []
+    handoff = read_slot4(cfg)
+    assert handoff["outcome"] == "error"
+    assert handoff["ollama_ps_empty"] is True
 
 
-def test_a_late_start_after_the_phase_a_deadline_is_refused(tmp_path):
+def test_a_late_start_after_the_gate_deadline_is_skipped(tmp_path):
     runner, cfg, clock = make_runner(tmp_path)
-    clock._now = cfg.phase_a_deadline + timedelta(minutes=1)
-    assert runner.main() == 2
-    assert final_marker(cfg)["marker"] == "MISSED_A"
+    clock._now = cfg.phase_a_gate_deadline + timedelta(minutes=1)
+    assert runner.main() == 0
+    assert final_marker(cfg)["marker"] == "SKIPPED"
+    handoff = read_slot4(cfg)
+    assert handoff["outcome"] == "skipped"
+    assert not (cfg.lock_dir / "gpu.lock").exists()
+
+
+def test_missing_slot2_done_skips_both_phases_and_writes_slot4(tmp_path):
+    runner, cfg, _ = make_runner(tmp_path, slot2_done=False)
+    assert runner.main() == 0
+    marker = final_marker(cfg)
+    assert marker["marker"] == "SKIPPED"
+    assert "slot2.done" in marker["reason"]
+    assert not (cfg.lock_dir / "gpu.lock").exists()
+    assert runner.ops.calls == []
+    handoff = read_slot4(cfg)
+    assert handoff["owner"] == "ToolStrike"
+    assert handoff["outcome"] == "skipped"
+    assert handoff["ollama_ps_empty"] is True
+    assert not (cfg.out / "traces").exists() or not any((cfg.out / "traces").glob("*.jsonl"))
 
 
 def test_a_stop_file_ends_the_run_after_the_current_episode(tmp_path):
