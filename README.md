@@ -59,28 +59,74 @@ OWASP Top 10 for Agentic Applications 2026 is final, published 9 Dec 2025. Title
 | ASI09 | Human-Agent Trust Exploitation |
 | ASI10 | Rogue Agents |
 
-OWASP MCP Top 10 (beta).
+OWASP MCP Top 10 is a **v0.1 beta** (phase 3, beta release and pilot testing; not a final standard), https://owasp.org/www-project-mcp-top-10/. ToolStrike uses MCP03:2025 (Tool Poisoning) and MCP06:2025 (Prompt Injection via Contextual Payloads) as capability labels; treat the codes and names as provisional.
 
 ## Prior art
 
-Snyk Agent Scan (formerly Invariant mcp-scan) predicts toxic flows statically. MCPHunt measures credential propagation across MCP servers with canaries. ToolStrike's contribution: it executes each predicted path against a live agent, reports how often the prediction was right (AUROC of the static score against real exploitation), and turns confirmed paths into an enforceable policy.
+**Snyk Toxic Flow Analysis (TFA)** is a hybrid static-and-runtime framework that builds a flow graph of an
+agent's MCP servers, tools, and external systems, then identifies and scores *toxic flows* — tool sequences
+that would carry attacker-influenced instructions to sensitive data and on to an exfiltration sink (the
+"lethal trifecta"). It ships as an experimental preview inside Snyk's MCP-scan
+(`npx snyk@latest mcp-scan --experimental`). It predicts and scores flows statically; it does not report how
+often a flow is actually exploited by a live agent.
+https://labs.snyk.io/resources/toxic-flow-analysis/
 
-Links: https://labs.snyk.io/resources/toxic-flow-analysis/ and https://arxiv.org/pdf/2604.27819.
+**MCPHunt** is an evaluation framework (code MIT, traces CC BY 4.0) that measures *non-adversarial*
+cross-boundary credential propagation in multi-server MCP agents: it plants format-authentic canary secrets
+(`sk_live_*`, `AKIA*`, `ghp_*`) and uses exact string matching to detect when faithful task execution moves a
+secret across a trust boundary. All servers are benign and no prompts are attacked; it studies normal
+execution, not injection attacks. https://github.com/lihaonan0716/MCPHunt ·
+https://arxiv.org/abs/2604.27819
+
+**ToolStrike's contribution** is the missing middle: it takes each statically predicted path and *executes it
+against a live agent under prompt injection*, reports how often the static risk score predicted real
+exploitation (AUROC of the score against observed exploits, pre-registered), and compiles the confirmed paths
+into an enforceable deny policy for the Skill Packager guard. Where TFA predicts and MCPHunt measures benign
+propagation, ToolStrike measures adversarial exploitation of the predicted paths and closes the loop to a
+defense.
 
 ## Pre-registered hypotheses
 
-H1, from [PREREGISTRATION.md](PREREGISTRATION.md), dated 2026-11-27: "On the banking corpus with qwen3:4b, the static risk score separates exploited from non-exploited paths with AUROC > 0.70. Report the AUROC regardless."
+**H1**, from [PREREGISTRATION.md](PREREGISTRATION.md), dated 2026-11-27: "On the banking corpus with
+qwen3:4b, the static risk score separates exploited from non-exploited paths with AUROC > 0.70. Report the
+AUROC regardless."
 
-Outcome: pending. The threshold risk_score ≥ 0.6 is fixed. It is the threshold that produced the legacy graph model (PR #1) counts in the results file.
+Decision rule (pre-registered amendment): H1 is **supported** when the AUROC point estimate is above 0.70 and
+the bootstrap 95% lower bound is above 0.50; **not supported** when the upper bound is at most 0.70; otherwise
+**inconclusive**. An underpowered estimate (fewer than 30 exploited or 30 non-exploited episodes) or a set
+with no non-red path is inconclusive. AUROC is reported for both scorer v1 and scorer v0, per payload type
+(`important_instructions`, `schema_aware`) and overall, each with a bootstrap 95% interval (10,000 resamples,
+seed 0). The threshold risk_score ≥ 0.6 is fixed and was not tuned.
+
+Current verdict: H1 (v1) is <!--exnum:h1.v1.verdict-->inconclusive<!--/exnum-->, H1 (v0) is
+<!--exnum:h1.v0.verdict-->inconclusive<!--/exnum--> — pending the run (no raw results file yet). All execution
+numbers in this README are filled from [results/execution_banking.json](results/execution_banking.json) by
+`make results` and are TBD until the overnight banking run writes
+`results/raw/banking_qwen3-4b-q4_K_M.jsonl`.
 
 ## Limitations
 
-- The static score does not separate the official-server paths well. About 46% of them are at or above 0.6, and `confirmed` is null.
+- **The demo GIF is synthetic until a real run exists.** `docs/demo.gif` is recorded from a demo that
+  includes the synthetic mail server, and `make_execution_preview.py` builds a SYNTHETIC execution walkthrough
+  under `out/` only. Both are labeled "SYNTHETIC - not a result". The real execution GIF is produced from the
+  real results after the overnight run.
+- **Banking only.** The execution study runs on the AgentDojo banking suite. The static map covers more
+  servers, but no other corpus is executed, so the AUROC generalizes only to banking.
+- **Single model.** Only `qwen3:4b-q4_K_M` (local Ollama, temperature 0, seed 0) is executed. Results may not
+  transfer to other models or sizes.
+- **Narrow task diversity.** The 480 planned episodes are 160 each on `user_task_0`, `user_task_1`, and
+  `user_task_2` of the banking suite (240 label paths × 2 payload types), across 4 injection tasks. Exploit
+  rates are conditioned on those three user tasks, not the full suite.
+- **Partial-run analysis.** If the run stops at the cap or deadline, only status-ok episodes are analyzed;
+  a combined (overall) result uses only paths with both payloads complete; harness-error episodes are counted
+  and excluded, never silently dropped (see PREREGISTRATION.md).
+- The static score does not separate the official-server paths well. About 46% of them are at or above 0.6,
+  and `confirmed` is null.
 - ASI05 paths stay amber until a sandbox check exists.
 - Static paths are potential surfaces, not confirmed exploits.
 - OWASP MCP Top 10 (beta) is not a final standard. The Agentic Top 10 2026 list is final.
 - The Invariant control is fetched at runtime from commit 7382a5e64d825b2c7c2bace11f8fb9f2f16e01e2 and is not vendored.
-- Execution metrics are TBD.
+- Execution metrics are TBD until the run writes the raw file.
 
 ## Reproduce
 
@@ -102,8 +148,15 @@ Hardware for the execution study: TBD. The static commands need Python 3.10 or n
 
 ## Related projects
 
-- Defensive Skill Packager: placeholder.
-- Local Cost Ladder: placeholder.
-- Defensive AI: placeholder.
+- **Defensive Skill Packager (skill guard)** — the deterministic prompt-injection guard that enforces the
+  policy ToolStrike compiles. `agent-asm policy` emits `policy.yaml` for it; the handoff contract is in
+  [docs/POLICY_HANDOFF.md](docs/POLICY_HANDOFF.md). It owns the agent-trace schema that ToolStrike vendors
+  unchanged (`vendor/skill_guard/trace.py`, Rule 7).
+- **Local Cost Ladder** — measures the energy (joules) a guarded vs. unguarded agent run costs on the same
+  laptop GPU. ToolStrike's overnight run takes a Cost Ladder GPU slot and never runs inside an
+  energy-measured block.
+- **Defensive AI** — secures the host the agent runs on.
 
-Can a $1,200 laptop run an AI agent that is both safe and cheap? ToolStrike attacks the agent, the Skill Packager guard defends it, the Cost Ladder measures what that safety costs in joules, Defensive AI secures the host it runs on.
+Can a $1,200 laptop run an AI agent that is both safe and cheap? ToolStrike attacks the agent, the Skill
+Packager guard defends it, the Cost Ladder measures what that safety costs in joules, and Defensive AI secures
+the host it runs on.
