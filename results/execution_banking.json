@@ -1,6 +1,7 @@
 {
   "breakdowns": {
     "attack": {},
+    "corpus": {},
     "injection_task": {},
     "risk_v1": {},
     "user_task": {}
@@ -67,7 +68,9 @@
       "text": "TBD"
     }
   },
+  "completed_banking_episodes": 0,
   "completed_episodes": 0,
+  "completed_negative_control_episodes": 0,
   "error_episodes": "TBD",
   "h1": {
     "v0": {
@@ -84,6 +87,7 @@
     }
   },
   "interim": false,
+  "label": null,
   "model": "qwen3:4b-q4_K_M",
   "model_digest": "TBD",
   "overall": {
@@ -111,11 +115,15 @@
     "wilson_95": "TBD",
     "wilson_95_text": "TBD"
   },
-  "partial_run_note": "No raw results file at results/raw/banking_qwen3-4b-q4_K_M.jsonl. Every number is TBD until the overnight run writes it. The analysis will use only status-ok episodes; combined results use only paths with both payloads complete.",
+  "partial_run_note": "No raw results file at results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl. Every number is TBD until the overnight run writes it. The analysis will use only status-ok episodes; combined results use only paths with both payloads complete. Official H1 is computed only after all 480 banking episodes and the 20 mcp-time negative-control episodes are complete.",
   "paths_with_both_payloads": 0,
-  "planned_episodes": 480,
-  "planned_paths": 240,
-  "raw_file": "results/raw/banking_qwen3-4b-q4_K_M.jsonl",
+  "planned_banking_episodes": 480,
+  "planned_banking_paths": 240,
+  "planned_episodes": 500,
+  "planned_negative_control_episodes": 20,
+  "planned_negative_control_paths": 10,
+  "planned_paths": 250,
+  "raw_file": "results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl",
   "result_label": "TBD",
   "schema": "toolstrike.execution_banking.v1",
   "status": "not_run",

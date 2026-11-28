@@ -99,7 +99,12 @@ def execution_table(document: dict[str, Any]) -> str:
         cells += [_auroc_cell(auroc.get(s, {})) for s in SCORERS]
         lines.append("| " + " | ".join(cells) + " |")
     groups = document.get("breakdowns", {})
-    titles = {"risk_v1": "risk band (v1)", "injection_task": "injection task", "user_task": "user task"}
+    titles = {
+        "risk_v1": "risk band (v1)",
+        "injection_task": "injection task",
+        "user_task": "user task",
+        "corpus": "corpus",
+    }
     for key, title in titles.items():
         for value, block in (groups.get(key) or {}).items():
             lines.append("| " + " | ".join([f"{title} `{value}`", *_rate_cells(block), "-", "-"]) + " |")
