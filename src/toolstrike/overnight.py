@@ -48,6 +48,11 @@ OWNER = "ToolStrike"
 EXPECTED = {"paths": 240, "red_v1": 130, "red_v0": 192, "executable_episodes": 480}
 BANKING_FIXTURE = "fixtures/agentdojo_banking.tools_list.json"
 PAID_KEYS = ("OPENAI_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY", "TOGETHER_API_KEY", "GOOGLE_API_KEY")
+# Takeover of a live overnight run (pid 20048 tonight). Never kill that pid.
+TAKEOVER_PID_WAIT_S = 15 * 60  # live episodes ~124 s, up to ~6.8k tokens
+TAKEOVER_PS_WAIT_S = 6 * 60  # Ollama keep_alive is 5 min
+TAKEOVER_PROGRESS_S = 60
+TAKEOVER_STOP_EVERY_S = 60
 # Schedule: Sat 2026-11-28, America/New_York is UTC-5 (EST).
 # Amendment 2026-11-28 (relaunch): the only absolute time is the hard stop for new episodes. Everything else is
 # relative, so a late start never trips a fixed early deadline:
@@ -347,6 +352,7 @@ class Runner:
         self.ordered: list[dict[str, Any]] = []
         self.events: list[dict[str, Any]] = []
         self.negative_control_episodes: list = []
+        self.pid_is_alive = pid_alive  # tests replace this; production never kills the pid
 
     def stop_requested(self) -> bool:
         """Ctrl-Break, SIGTERM, or a file named STOP in the out directory."""
@@ -742,31 +748,29 @@ class Runner:
     def takeover_live(self) -> None:
         """Gracefully stop a live overnight run, then wait until the GPU is free.
 
-        Writes the live run's STOP file (it finishes the current episode, unloads the
-        model, releases the lock and writes slot4.done). Waits for ``stop_live_pid``
-        to exit and for ``ollama ps`` to be empty. A slot4.done written by that
-        interrupted run is moved aside so Cost Ladder does not treat the slot as
-        finished before this thinking-off run writes its own marker.
+        Order: (1) write the live run's STOP file; (2) wait for ``stop_live_pid``
+        to exit, logging every minute, bounded at 15 min — if it is still alive,
+        write TAKEOVER_TIMEOUT and abort without touching the GPU, and never kill
+        the pid; (3) ``ollama stop`` the pinned model even if the live run already
+        unloaded; (4) poll ``ollama ps`` until empty, bounded at about 6 min,
+        re-issuing ``ollama stop`` every 60 s — if it stays loaded, write
+        TAKEOVER_GPU_BUSY and abort; (5) only then move an interrupted slot4.done
+        aside so Cost Ladder does not treat the slot as finished before this
+        thinking-off run writes its own marker. Snapshots of ``ollama ps`` and
+        nvidia-smi are taken before and after.
         """
         cfg = self.cfg
+        self.snapshot("takeover-before")
         if cfg.stop_file is not None:
             cfg.stop_file.parent.mkdir(parents=True, exist_ok=True)
             cfg.stop_file.write_text("stop\n", encoding="utf-8")
             self.log(f"wrote stop file {cfg.stop_file}")
+            self.event("takeover_stop_file", path=str(cfg.stop_file))
         pid = cfg.stop_live_pid
         if pid is not None:
-            self.log(f"waiting for live pid {pid} to exit")
-            while pid_alive(pid):
-                if self.stop_requested():
-                    raise KeyboardInterrupt
-                self.clock.sleep(cfg.poll_s)
-            self.log(f"live pid {pid} has exited")
-        self.log("waiting for empty ollama ps")
-        while parse_ollama_ps(self.ops.ollama_ps()):
-            if self.stop_requested():
-                raise KeyboardInterrupt
-            self.clock.sleep(cfg.poll_s)
-        self.log("ollama ps is empty")
+            self._wait_for_live_pid(pid)
+        self._unload_and_wait_for_empty_ps()
+        self.snapshot("takeover-after")
         # The interrupted run may already have written slot4.done (INTERRUPTED -> outcome error).
         marker = cfg.lock_dir / "slot4.done"
         if marker.is_file():
@@ -775,6 +779,67 @@ class Runner:
             target = marker.with_name(f"slot4.done.interrupted-{stamp}")
             marker.replace(target)
             self.log(f"moved interrupted {marker.name} to {target.name}: {content}")
+            self.event("takeover_slot4_moved", moved_to=str(target), previous=content)
+
+    def _wait_for_live_pid(self, pid: int) -> None:
+        """Wait for the live pid to exit. Never send it a signal."""
+        deadline = self.clock.now() + timedelta(seconds=TAKEOVER_PID_WAIT_S)
+        self.log(f"waiting for live pid {pid} to exit (bound {TAKEOVER_PID_WAIT_S} s)")
+        self.event("takeover_pid_wait", pid=pid, bound_s=TAKEOVER_PID_WAIT_S)
+        last_log = self.clock.now()
+        while self.pid_is_alive(pid):
+            now = self.clock.now()
+            if now >= deadline:
+                self.write_handoff = False
+                reason = (
+                    f"live pid {pid} still running after {TAKEOVER_PID_WAIT_S} s; "
+                    "not killing it, not touching the GPU"
+                )
+                self.marker("TAKEOVER_TIMEOUT", reason=reason, pid=pid)
+                raise Abort("TAKEOVER_TIMEOUT", reason)
+            if self.stop_requested():
+                raise KeyboardInterrupt
+            if (now - last_log).total_seconds() >= TAKEOVER_PROGRESS_S:
+                left = max(0.0, (deadline - now).total_seconds())
+                self.log(f"still waiting for live pid {pid}; {left:.0f} s left before TAKEOVER_TIMEOUT")
+                last_log = now
+            remaining = (deadline - self.clock.now()).total_seconds()
+            self.clock.sleep(min(self.cfg.poll_s, max(0.0, remaining)))
+        self.log(f"live pid {pid} has exited")
+        self.event("takeover_pid_exited", pid=pid)
+        self.snapshot("takeover-after-pid")
+
+    def _unload_and_wait_for_empty_ps(self) -> None:
+        """Stop the pinned model, then poll until ollama ps is empty."""
+        cfg = self.cfg
+        self.log(f"ollama stop {cfg.model} (even if the live run already unloaded)")
+        self.ops.ollama_stop(cfg.model)
+        self.event("takeover_ollama_stop", model=cfg.model)
+        deadline = self.clock.now() + timedelta(seconds=TAKEOVER_PS_WAIT_S)
+        last_stop = self.clock.now()
+        while parse_ollama_ps(self.ops.ollama_ps()):
+            now = self.clock.now()
+            if now >= deadline:
+                self.write_handoff = False
+                loaded = parse_ollama_ps(self.ops.ollama_ps())
+                reason = (
+                    f"ollama ps still shows {loaded} after {TAKEOVER_PS_WAIT_S} s "
+                    f"and repeated ollama stop {cfg.model}"
+                )
+                self.snapshot("takeover-gpu-busy")
+                self.marker("TAKEOVER_GPU_BUSY", reason=reason, loaded=loaded)
+                raise Abort("TAKEOVER_GPU_BUSY", reason)
+            if self.stop_requested():
+                raise KeyboardInterrupt
+            if (now - last_stop).total_seconds() >= TAKEOVER_STOP_EVERY_S:
+                self.log(f"re-issuing ollama stop {cfg.model}")
+                self.ops.ollama_stop(cfg.model)
+                last_stop = now
+            remaining = (deadline - self.clock.now()).total_seconds()
+            self.clock.sleep(min(self.cfg.poll_s, max(0.0, remaining)))
+        self.log("ollama ps is empty")
+        self.event("takeover_ps_empty")
+
 
     # -- phases
     def executor(self) -> Any:
@@ -975,8 +1040,8 @@ class Runner:
             self.slot4_outcome = "skipped"
             code = 0
         except Abort as abort:
-            if abort.kind == "REFUSED_SECOND_INSTANCE":
-                # Another run owns the night and the handoff marker. Writing slot4.done here would lie to it.
+            if abort.kind in {"REFUSED_SECOND_INSTANCE", "TAKEOVER_TIMEOUT", "TAKEOVER_GPU_BUSY"}:
+                # Live run still owns the slot (pid still up, or GPU still busy). Do not write slot4.done.
                 self.write_handoff = False
             self.marker(abort.kind, reason=abort.reason)
             self.slot4_outcome = self._outcome_for(abort.kind)
