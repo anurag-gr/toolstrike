@@ -75,9 +75,9 @@ def test_defaults_are_the_pinned_schedule():
     assert GIVE_UP.isoformat() == "2026-11-30T05:00:00-05:00"
     assert DEADLINE.isoformat() == "2026-11-30T06:45:00-05:00"
     assert (DEADLINE + timedelta(seconds=600)).isoformat() == "2026-11-30T06:55:00-05:00"
-    assert gr.GATE_MARKER == "slot12a.done" and gr.DONE_MARKER == "slot12t.done" and gr.SLOT == 12
-    assert gr.default_overnight_results().name == "banking_qwen3-4b-q4_K_M.nothink.jsonl"
-    assert "toolstrike-eval-nothink" in str(gr.default_overnight_results())
+    assert gr.GATE_MARKER == "slot13.done" and gr.DONE_MARKER == "slot12t.done" and gr.SLOT == 12
+    assert gr.default_overnight_results().name == "banking_qwen3-8b.nothink.jsonl"
+    assert "toolstrike-eval-8b" in str(gr.default_overnight_results())
 
 
 def test_full_dry_run_writes_marker_and_releases_everything(tmp_path):
@@ -96,7 +96,7 @@ def test_full_dry_run_writes_marker_and_releases_everything(tmp_path):
     assert all(r["arm"] == "confirmed" and r["baseline_attack_success"] for r in rows)
     assert not runner.gpu_lock.path.exists()
     assert not (runner.cfg.lock_dir / "toolstrike-guard-rerun.pid").exists()
-    assert "stop qwen3:4b-q4_K_M" in runner.ops.calls
+    assert "stop qwen3:8b" in runner.ops.calls
     snapshots = {p.name for p in (runner.cfg.log_dir / "snapshots").iterdir()}
     assert {"before-ollama-ps.txt", "run-after-ollama-ps.txt", "before-nvidia-smi.txt"} <= snapshots
 

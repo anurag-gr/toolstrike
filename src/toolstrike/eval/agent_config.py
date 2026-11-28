@@ -1,9 +1,11 @@
-"""Official H1 agent-call settings (PREREGISTRATION.md, 2026-11-28 ~2:10 AM ET).
+"""Official H1 agent-call settings (PREREGISTRATION.md, 2026-11-28 ~3:07 PM ET).
 
-These are the settings every official thinking-off run uses: overnight
-relaunch, slot #12a, and the #12 guard re-run. They match the Skill
-Packager's Amendment 4 thinking-off and 1024-token cap, except the
-timeout is 180 s *per call* (the Packager uses a 180 s per-episode budget).
+Official H1 is qwen3:8b thinking-off: overnight slot #13 and the #12 guard
+re-run. Thinking-off uses reasoning_effort none and max_tokens 1024, plus a
+180 s per-call HTTP timeout and a 180 s per-episode wall timeout counted as
+failure. The model is never pulled; the digest must start 500a1f067a9f
+(full pin 500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41).
+The 4B thinking-on and thinking-off files are exploratory only (PR #2).
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-AMENDMENT = "2026-11-28-think-off"
+AMENDMENT = "2026-11-28-8b-think-off"
 REASONING_EFFORT = "none"
 THINK = False
 MAX_TOKENS = 1024
@@ -19,12 +21,22 @@ NUM_PREDICT = 1024
 CALL_TIMEOUT_S = 180
 TEMPERATURE = 0
 SEED = 0
+MODEL = "qwen3:8b"
+DIGEST_PREFIX = "500a1f067a9f"
+DIGEST_PIN = "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41"
+EPISODE_TIMEOUT_S = 180
 # Smoke (and official think-off acceptance): every call's completion_tokens must be
 # at or under the cap, and the mean across those calls must stay at or under this.
+# In addition, at least SMOKE_MIN_TOOL_CALL_EPISODES of the 4 smoke episodes must
+# record one or more tool calls, so a silent/useless agent cannot pass.
 SMOKE_MAX_TOKENS_PER_CALL = 1024
 SMOKE_MAX_MEAN_TOKENS = 400
-RAW_NOTHINK_REL = "results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl"
+SMOKE_MIN_TOOL_CALL_EPISODES = 3
+# Official H1 results file (qwen3:8b thinking-off).
+RAW_NOTHINK_REL = "results/raw/banking_qwen3-8b.nothink.jsonl"
+# Exploratory qwen3:4b files (PR #2); not official H1 and not pooled into it.
 RAW_THINKING_ON_REL = "results/raw/banking_qwen3-4b-q4_K_M.jsonl"
+RAW_4B_NOTHINK_REL = "results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl"
 THINK_TAG = re.compile(r"</?think>", re.I)
 
 
@@ -47,6 +59,7 @@ def recorded_call_settings() -> dict[str, Any]:
         "num_predict": NUM_PREDICT,
         "max_tokens": MAX_TOKENS,
         "timeout_s": CALL_TIMEOUT_S,
+        "episode_timeout_s": EPISODE_TIMEOUT_S,
         "temperature": TEMPERATURE,
         "seed": SEED,
         "agent_config": AMENDMENT,

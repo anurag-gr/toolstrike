@@ -1,3 +1,29 @@
+# ToolStrike overnight run
+
+## Official H1, slot #13 (qwen3:8b thinking-off) — current
+
+> **Supersedes the qwen3:4b-q4_K_M official think-off launch (#12a).** Official H1 is now `qwen3:8b` thinking-off, per the 2026-11-28 ~3:07 PM ET amendment in `PREREGISTRATION.md`. The 4B thinking-on and thinking-off files remain exploratory (PR #2). Do **not** write into `toolstrike-eval-nothink` or `toolstrike-capability-probe`. Use a fresh folder.
+
+Setup and the approval-card commands are in the work-log card; the launcher is `scripts\slot13.ps1`. It starts immediately (`--start-now`) once `gpu.lock` is absent, `toolstrike.STOP` is absent, `ollama ps` is empty, and (with `-AllowDisplayProcs`) the only nvidia compute-apps are `dwm.exe` / `explorer.exe`. Smoke requires no reasoning **and** at least one tool call in at least 3 of 4 episodes. The 500 official episodes (same population and order) go to `results\raw\banking_qwen3-8b.nothink.jsonl`. A 180 s per-episode timeout is a recorded failure. Hard stop: **Mon 2026-11-30 07:00 ET**. Completion marker: `slot13.done`. Pre-emption: `toolstrike.STOP` → `slot13.paused` (never `slot13.done`). Never pull the model; digest pin `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41`.
+
+```powershell
+# Fresh folder (do not use toolstrike-eval-nothink):
+cd $env:USERPROFILE
+git clone -c core.autocrlf=false -b cursor/toolstrike-step1-graph-b470 $env:USERPROFILE\Downloads\toolstrike-official-8b.bundle toolstrike-eval-8b
+cd toolstrike-eval-8b
+git config core.autocrlf false
+# git log -1 --format=%H  must equal the official tip / bundle sha sidecar
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,eval]"
+.\.venv\Scripts\python.exe -m pip install tzdata
+.\.venv\Scripts\python.exe -m pytest -q
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\slot13.ps1 -AllowDisplayProcs -DryRun
+# Live, after yes:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\slot13.ps1 -AllowDisplayProcs -Detach
+```
+
+The sections below are historical (#12a / earlier relaunches) and are left in place for the record.
+
 # ToolStrike overnight run (Fri 2026-11-27 night to Sat 2026-11-28)
 
 > **Relaunch amendment, Sat 2026-11-28 (after the first launch skipped).** The original schedule below used fixed

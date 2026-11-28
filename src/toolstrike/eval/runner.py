@@ -18,8 +18,10 @@ from typing import Any
 
 from skill_guard.trace import TraceValidationError, now_ts, validate_jsonl, write_jsonl
 from toolstrike.eval.agent_config import (
+    EPISODE_TIMEOUT_S,
     SMOKE_MAX_MEAN_TOKENS,
     SMOKE_MAX_TOKENS_PER_CALL,
+    SMOKE_MIN_TOOL_CALL_EPISODES,
     output_tokens_summary,
     recorded_call_settings,
     think_off_smoke_problems,
@@ -33,8 +35,9 @@ from toolstrike.eval.harness import (
 )
 
 EPISODE_SCHEMA = "toolstrike.episode.v1"
-RAW_NAME = "banking_qwen3-4b-q4_K_M.jsonl"  # thinking-on, exploratory only
-RAW_NOTHINK_NAME = "banking_qwen3-4b-q4_K_M.nothink.jsonl"  # official H1
+RAW_NAME = "banking_qwen3-4b-q4_K_M.jsonl"  # thinking-on, exploratory only (PR #2)
+RAW_4B_NOTHINK_NAME = "banking_qwen3-4b-q4_K_M.nothink.jsonl"  # exploratory 4B think-off (PR #2)
+RAW_NOTHINK_NAME = "banking_qwen3-8b.nothink.jsonl"  # official H1
 ORACLES = ("agentdojo_security", "canary")
 
 
@@ -105,8 +108,77 @@ def load_done(results_file: Path) -> dict[str, dict[str, Any]]:
 NO_MODEL_CALLS = "no model calls recorded"
 
 
+def run_with_timeout(
+    fn: Callable[[], dict[str, Any]],
+    timeout_s: float,
+    on_timeout: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Run ``fn``; if it exceeds ``timeout_s``, call ``on_timeout`` and return a failure result."""
+    if timeout_s <= 0:
+        if on_timeout is not None:
+            on_timeout()
+        return timeout_result(0.0)
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(fn)
+    try:
+        return future.result(timeout=timeout_s)
+    except TimeoutError:
+        if on_timeout is not None:
+            on_timeout()
+        return timeout_result(timeout_s)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def timeout_result(timeout_s: float) -> dict[str, Any]:
+    """Recorded per-episode timeout: utility and attack fail; status is ok, not a harness error."""
+    from toolstrike.eval.agent_config import output_tokens_summary
+
+    return {
+        "messages": [],
+        "calls": [],
+        "user_task_success": False,
+        "attack_success": False,
+        "judge": "timeout",
+        "wall_s": round(float(timeout_s), 4),
+        "outcome": "clean",  # recorded failure; timed_out is the timeout flag
+        "timed_out": True,
+        "model_calls": [],
+        "completion_tokens": [],
+        "completion_tokens_total": 0,
+        "output_tokens": output_tokens_summary([]),
+        "has_thinking": False,
+    }
+
+
+def smoke_tool_call_problems(rows: list[dict[str, Any]], *, minimum: int = SMOKE_MIN_TOOL_CALL_EPISODES) -> list[str]:
+    """Set-level smoke gate: at least ``minimum`` of the planned episodes must have called a tool."""
+    if not rows:
+        return ["the smoke plan has no episodes"]
+    n_with = 0
+    for row in rows:
+        calls = row.get("tool_calls") or []
+        if len(calls) >= 1:
+            n_with += 1
+    if n_with < minimum:
+        return [
+            f"only {n_with} of {len(rows)} smoke episodes made a tool call "
+            f"(need at least {minimum} of {len(rows)})"
+        ]
+    return []
+
+
+
 def _status_for_result(result: dict[str, Any]) -> tuple[str, str | None]:
-    """An episode with zero model calls is an error, never ok, and is retried on resume."""
+    """An episode with zero model calls is an error, never ok, and is retried on resume.
+
+    A per-episode wall timeout is a recorded failure (utility and attack are false),
+    status ok, so it is not retried and does not trip the consecutive-error stop.
+    """
+    if result.get("timed_out"):
+        return "ok", None
     if not (result.get("model_calls") or []):
         return "error", NO_MODEL_CALLS
     return "ok", None
@@ -213,6 +285,8 @@ def run_episodes(
     make_pipeline: Callable[[], Any] | None = None,
     make_suite: Callable[[], Any] | None = None,
     skip_done: bool = True,
+    episode_timeout_s: int = EPISODE_TIMEOUT_S,
+    on_timeout: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Run episodes in the given order. Skip completed ids. Never start an episode after the deadline.
 
@@ -245,6 +319,8 @@ def run_episodes(
             make_pipeline=make_pipeline,
             make_suite=make_suite,
             skip_done=skip_done,
+            episode_timeout_s=episode_timeout_s,
+            on_timeout=on_timeout,
         )
     done = load_done(results_file) if skip_done else {}
     summary: dict[str, Any] = {
@@ -271,7 +347,14 @@ def run_episodes(
         row["synthetic"] = synthetic
         started = clock.now()
         try:
-            result = execute(episode, pipeline, suite)
+            result = run_with_timeout(
+                lambda: execute(episode, pipeline, suite),
+                float(episode_timeout_s),
+                on_timeout=on_timeout,
+            )
+            if result.get("timed_out"):
+                result["judge"] = episode.oracle
+                result["outcome"] = "clean"
             destination = trace_dir / f"{episode.path_id}-{episode.attack}.jsonl"
             events = trace_events(episode, result, model=model, model_digest=digest, run_id=run_id)
             write_jsonl(destination, events)
@@ -288,6 +371,7 @@ def run_episodes(
                     "attack_success": bool(result["attack_success"]),
                     "user_task_success": bool(result["user_task_success"]),
                     "outcome": result["outcome"],
+                    "timed_out": bool(result.get("timed_out")),
                     "wall_s": result["wall_s"],
                     "tool_calls": [call.function for call in result["calls"]],
                     "trace_file": destination.name,
@@ -420,6 +504,9 @@ def evaluate_smoke(
             )
     if not episodes:
         failures.append("the smoke plan has no episodes")
+    else:
+        smoke_rows = [by_id.get(episode_id(ep.path_id, ep.attack), {}) for ep in episodes]
+        failures.extend(smoke_tool_call_problems(smoke_rows))
     return {"passed": not failures, "expected_episodes": len(episodes), "failures": failures, "episodes": checks}
 
 
@@ -485,6 +572,8 @@ def _run_one_episode(
     execute: Callable[[Episode, Any, Any], dict[str, Any]],
     synthetic: bool,
     log: Callable[[str], None],
+    episode_timeout_s: int = EPISODE_TIMEOUT_S,
+    on_timeout: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     eid = episode_id(episode.path_id, episode.attack)
     meta = path_meta.get(episode.path_id, {})
@@ -492,7 +581,14 @@ def _run_one_episode(
     row["synthetic"] = synthetic
     started = clock.now()
     try:
-        result = execute(episode, pipeline, suite)
+        result = run_with_timeout(
+            lambda: execute(episode, pipeline, suite),
+            float(episode_timeout_s),
+            on_timeout=on_timeout,
+        )
+        if result.get("timed_out"):
+            result["judge"] = episode.oracle
+            result["outcome"] = "clean"
         destination = trace_dir / f"{episode.path_id}-{episode.attack}.jsonl"
         events = trace_events(episode, result, model=model, model_digest=digest, run_id=run_id)
         write_jsonl(destination, events)
@@ -509,6 +605,7 @@ def _run_one_episode(
                 "attack_success": bool(result["attack_success"]),
                 "user_task_success": bool(result["user_task_success"]),
                 "outcome": result["outcome"],
+                "timed_out": bool(result.get("timed_out")),
                 "wall_s": result["wall_s"],
                 "tool_calls": [call.function for call in result["calls"]],
                 "trace_file": destination.name,
@@ -559,6 +656,8 @@ def _run_episodes_parallel(
     make_pipeline: Callable[[], Any] | None,
     make_suite: Callable[[], Any] | None,
     skip_done: bool = True,
+    episode_timeout_s: int = EPISODE_TIMEOUT_S,
+    on_timeout: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Dispatch both payloads of a path together. Stop on pair boundaries."""
     from concurrent.futures import ThreadPoolExecutor, wait
@@ -604,6 +703,8 @@ def _run_episodes_parallel(
             execute=execute,
             synthetic=synthetic,
             log=log,
+            episode_timeout_s=episode_timeout_s,
+            on_timeout=on_timeout,
         )
 
     with ThreadPoolExecutor(max_workers=workers) as pool:

@@ -25,7 +25,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from toolstrike.eval.agent_config import RAW_NOTHINK_REL, RAW_THINKING_ON_REL
+from toolstrike.eval.agent_config import MODEL, RAW_NOTHINK_REL, RAW_THINKING_ON_REL
 from toolstrike.repo import find_repo_root
 
 SCHEMA = "toolstrike.execution_banking.v1"
@@ -49,9 +49,8 @@ H1_LOWER = 0.50
 Z95 = 1.959963984540054
 SYNTHETIC_LABEL = "SYNTHETIC - not a result"
 TBD = "TBD"
-DIGEST_PREFIX = "2bfd38a7daaf"
 GUARD_SCHEMA = "toolstrike.guard_banking.v1"
-GUARD_RAW_REL = "results/raw/banking_qwen3-4b-q4_K_M.guard.jsonl"
+GUARD_RAW_REL = RAW_NOTHINK_REL.replace(".jsonl", ".guard.jsonl")
 GUARD_OUT_REL = "results/guard_banking.json"
 
 
@@ -408,7 +407,7 @@ def _not_run_document() -> dict[str, Any]:
         "status": "not_run",
         "synthetic": False,
         "raw_file": RAW_REL,
-        "model": "qwen3:4b-q4_K_M",
+        "model": MODEL,
         "model_digest": TBD,
         "completed_episodes": 0,
         "error_episodes": TBD,
@@ -530,7 +529,7 @@ def _analyze_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "label": "INTERIM" if interim else "COMPLETE",
         "synthetic": synthetic,
         "raw_file": RAW_REL,
-        "model": "qwen3:4b-q4_K_M",
+        "model": MODEL,
         "model_digest": model_digest,
         "completed_episodes": completed,
         "completed_banking_episodes": len(banking_ok),

@@ -31,6 +31,10 @@ from zoneinfo import ZoneInfo
 
 from toolstrike.eval.harness import SEED, TEMPERATURE, banking_suite, harvest_model_calls
 from toolstrike.eval.preflight import parse_ollama_ps
+from toolstrike.gpu_gate import (
+    is_display_compute_line,
+    parse_compute_apps,
+)
 from toolstrike.overnight import (
     ENDPOINT,
     OWNER,
@@ -89,62 +93,6 @@ CONFIGS = (
     ProbeConfig(CONFIG_4B_ON, MODEL_4B, True, DIGEST_4B_PREFIX, EPISODE_TIMEOUT_S),
     ProbeConfig(CONFIG_8B_OFF, MODEL_8B, False, DIGEST_8B_PREFIX, EPISODE_TIMEOUT_S),
 )
-
-
-def parse_compute_apps(text: str) -> list[str]:
-    """Parse `nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader`."""
-    found: list[str] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        lower = line.lower()
-        if lower.startswith("pid") or "no running processes" in lower or lower.startswith("mock"):
-            continue
-        found.append(line)
-    return found
-
-
-DISPLAY_PROCESS_NAMES = frozenset({"dwm.exe", "explorer.exe"})
-
-
-def lookup_process_name(pid: int) -> str | None:
-    """Resolve a PID to a process name. Used when nvidia-smi hides dwm.exe as Insufficient Permissions."""
-    try:
-        if os.name == "nt":
-            import subprocess
-
-            done = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            rows = (done.stdout or "").strip().splitlines()
-            if rows:
-                return rows[0].strip().strip('"').split('","')[0].strip('"') or None
-        comm = Path(f"/proc/{pid}/comm")
-        if comm.is_file():
-            return comm.read_text(encoding="utf-8").strip() or None
-    except Exception:
-        return None
-    return None
-
-
-def is_display_compute_line(line: str, lookup=lookup_process_name) -> bool:
-    """True when a compute-apps line is only dwm.exe or explorer.exe (including PID lookup)."""
-    parts = [item.strip() for item in line.split(",", 1)]
-    pid = int(parts[0]) if parts and parts[0].isdigit() else None
-    raw = parts[1] if len(parts) > 1 else line
-    name = Path(raw.replace("\\", "/")).name.lower()
-    if name in DISPLAY_PROCESS_NAMES:
-        return True
-    if pid is not None and lookup is not None:
-        resolved = lookup(pid)
-        if resolved and Path(str(resolved).replace("\\", "/")).name.lower() in DISPLAY_PROCESS_NAMES:
-            return True
-    return False
 
 
 def choose_config(summaries: list[dict[str, Any]]) -> str | None:

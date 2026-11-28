@@ -590,7 +590,7 @@ def test_think_off_cli_defaults_to_the_nothink_results_file_and_skips_slot2_gate
     from toolstrike.eval.runner import RAW_NOTHINK_NAME
     from toolstrike.overnight import build_parser
 
-    assert RAW_NOTHINK_NAME == "banking_qwen3-4b-q4_K_M.nothink.jsonl"
+    assert RAW_NOTHINK_NAME == "banking_qwen3-8b.nothink.jsonl"
     args = build_parser().parse_args(["--think-off", "--workers", "1", "--stop-live-pid", "20048"])
     assert args.think_off is True
     assert args.workers == 1
@@ -843,7 +843,7 @@ def test_follow_up_think_off_cli_defaults_to_slot12a_schedule(tmp_path):
     assert done["outcome"] == "done"
     smoke = json.loads(next((out / "dry-run" / "logs").glob("*/smoke.json")).read_text())
     assert smoke["passed"] is True
-    results = out / "dry-run" / "results" / "raw" / "SYNTHETIC-banking_qwen3-4b-q4_K_M.nothink.jsonl"
+    results = out / "dry-run" / "results" / "raw" / "SYNTHETIC-banking_qwen3-8b.nothink.jsonl"
     rows = [json.loads(line) for line in results.read_text().splitlines() if line.strip()]
     assert len(rows) == 500
     assert any("mcp-time" == r.get("corpus") for r in rows[-20:])
@@ -1106,7 +1106,7 @@ def test_slot12a_start_now_does_not_wait_until_eight(tmp_path):
     done_path = out / "dry-run" / "gpu-lock" / SLOT12A_DONE
     assert done_path.is_file()
     assert json.loads(done_path.read_text(encoding="utf-8"))["outcome"] == "done"
-    results = out / "dry-run" / "results" / "raw" / "SYNTHETIC-banking_qwen3-4b-q4_K_M.nothink.jsonl"
+    results = out / "dry-run" / "results" / "raw" / "SYNTHETIC-banking_qwen3-8b.nothink.jsonl"
     rows = [json.loads(line) for line in results.read_text().splitlines() if line.strip()]
     assert len(rows) == 500
 

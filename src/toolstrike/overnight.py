@@ -27,6 +27,7 @@ from typing import Any
 from uuid import uuid4
 
 from toolstrike.eval import harness
+from toolstrike.eval.agent_config import DIGEST_PREFIX, EPISODE_TIMEOUT_S, MODEL
 from toolstrike.eval.preflight import PreflightError, check_ollama_host, parse_ollama_ps
 from toolstrike.eval.runner import (
     RAW_NAME,
@@ -40,9 +41,8 @@ from toolstrike.eval.runner import (
     order_paths,
     run_episodes,
 )
+from toolstrike.gpu_gate import blocking_compute_apps
 
-MODEL = "qwen3:4b-q4_K_M"
-DIGEST_PREFIX = "2bfd38a7daaf"
 ENDPOINT = "http://127.0.0.1:11434"
 OWNER = "ToolStrike"
 EXPECTED = {"paths": 240, "red_v1": 130, "red_v0": 192, "executable_episodes": 480}
@@ -73,6 +73,12 @@ SLOT12A_DEADLINE = "2026-11-30T07:00:00-05:00"
 SLOT12A_DRY_NOW = "2026-11-28T10:20:00-05:00"
 SLOT12A_DONE = "slot12a.done"
 SLOT12A_GATE = "slot11p.done"  # OR idle (no gpu.lock and empty ollama ps)
+# Official H1 relaunch after the 8B capability-probe selection (2026-11-28 ~3:07 PM ET).
+# Same 500-episode population and order, same hard stop. Do not reuse slot12a.done.
+SLOT13_DONE = "slot13.done"
+SLOT13_PAUSED = "slot13.paused"
+SLOT13_DEADLINE = SLOT12A_DEADLINE
+SLOT13_DRY_NOW = "2026-11-28T15:30:00-05:00"
 # Cost Ladder pre-emption (agreed 2026-11-28 10:10 AM ET): LCL writes
 # gpu-lock/toolstrike.STOP; we finish the current episode, unload, release the
 # lock, and write slot12a.paused within 5 min. We never delete toolstrike.STOP.
@@ -258,6 +264,12 @@ class RealOps:
     def nvidia_power(self) -> str:
         return self._run(["nvidia-smi", "-q", "-d", "POWER"], timeout=30)
 
+    def nvidia_compute_apps(self) -> str:
+        return self._run(
+            ["nvidia-smi", "--query-compute-apps=pid,process_name", "--format=csv,noheader"],
+            timeout=30,
+        )
+
     def ollama_stop(self, model: str) -> str:
         return self._run(["ollama", "stop", model], timeout=60)
 
@@ -295,6 +307,9 @@ class FakeOps:
 
     def nvidia_power(self) -> str:
         return "MOCK nvidia-smi -q -d POWER (dry run)\n"
+
+    def nvidia_compute_apps(self) -> str:
+        return getattr(self, "compute_apps_text", "")
 
     def ollama_stop(self, model: str) -> str:
         self.calls.append(f"stop {model}")
@@ -343,8 +358,10 @@ class Config:
     start_gate: str | None = "slot2.done"  # None: start when the lock is free and ollama ps is empty
     gate_markers: list[str] = field(default_factory=list)
     allow_idle_gate: bool = False  # if True, gate_markers are OR'd with idle (no lock, empty ps)
-    honor_preempt: bool = False  # #12a: honour gpu-lock/toolstrike.STOP and write slot12a.paused
+    honor_preempt: bool = False  # honour gpu-lock/toolstrike.STOP and write preempt_marker
     done_marker: str = "slot4.done"
+    preempt_marker: str = PREEMPT_MARKER
+    allow_display_procs: bool = False  # treat dwm.exe / explorer.exe as non-blocking
     log_dir: Path = field(default_factory=lambda: Path("."))
 
 
@@ -387,10 +404,15 @@ class Runner:
         return self.cfg.lock_dir / PREEMPT_STOP_NAME
 
     def preempt_marker_path(self) -> Path:
-        return self.cfg.lock_dir / PREEMPT_MARKER
+        return self.cfg.lock_dir / self.cfg.preempt_marker
 
     def honors_preempt(self) -> bool:
-        return bool(self.cfg.honor_preempt or self.cfg.done_marker == SLOT12A_DONE or self.cfg.follow_up)
+        return bool(
+            self.cfg.honor_preempt
+            or self.cfg.done_marker in {SLOT12A_DONE, SLOT13_DONE}
+            or self.cfg.follow_up
+            or self.cfg.think_off
+        )
 
     def preempt_requested(self) -> bool:
         """True when the Cost Ladder has written gpu-lock/toolstrike.STOP."""
@@ -398,6 +420,14 @@ class Runner:
 
     def stop_or_preempt(self) -> bool:
         return self.stop_requested() or self.preempt_requested()
+
+    def on_episode_timeout(self) -> None:
+        """Unload the model after a per-episode wall timeout so the GPU does not stay stuck."""
+        try:
+            self.ops.ollama_stop(self.cfg.model)
+            self.log(f"episode timeout: issued ollama stop {self.cfg.model}")
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"episode timeout: ollama stop failed: {exc}")
 
     def should_preempt(self) -> bool:
         return self.preempt_requested() and not self.stop_requested()
@@ -618,6 +648,12 @@ class Runner:
         loaded = parse_ollama_ps(self.ops.ollama_ps())
         if loaded:
             reasons.append(f"ollama ps is not empty: {loaded}")
+        apps = blocking_compute_apps(
+            self.ops.nvidia_compute_apps(),
+            allow_display_procs=self.cfg.allow_display_procs,
+        )
+        if apps:
+            reasons.append(f"nvidia compute apps: {apps}")
         return "; ".join(reasons) if reasons else "clear"
 
     def _try_acquire(self, *, name: str, slot: int, require_slot2: bool) -> bool:
@@ -636,6 +672,14 @@ class Runner:
         loaded = parse_ollama_ps(self.ops.ollama_ps())
         if loaded:
             self.log(f"ollama ps no longer empty after acquire: {loaded}. Releasing the lock.")
+            self.gpu_lock.release()
+            return False
+        apps = blocking_compute_apps(
+            self.ops.nvidia_compute_apps(),
+            allow_display_procs=self.cfg.allow_display_procs,
+        )
+        if apps:
+            self.log(f"nvidia compute apps appeared after acquire: {apps}. Releasing the lock.")
             self.gpu_lock.release()
             return False
         self.touched_gpu = True
@@ -1060,6 +1104,8 @@ class Runner:
                     workers=cfg.workers,
                     make_pipeline=(lambda: self.ops.make_pipeline(cfg.model)) if cfg.workers > 1 else None,
                     skip_done=skip_done,
+                    episode_timeout_s=EPISODE_TIMEOUT_S,
+                    on_timeout=self.on_episode_timeout,
                 )
                 self.disarm_watchdog()
                 self.event("phase_a_run", **summary)
@@ -1149,6 +1195,8 @@ class Runner:
                 log=self.log,
                 workers=cfg.workers,
                 make_pipeline=(lambda: self.ops.make_pipeline(cfg.model)) if cfg.workers > 1 else None,
+                episode_timeout_s=EPISODE_TIMEOUT_S,
+                on_timeout=self.on_episode_timeout,
             )
             self.disarm_watchdog()
             self.event("phase_b_run", **{k: v for k, v in summary.items() if k != "walls_s"})
@@ -1256,7 +1304,7 @@ class Runner:
                 # Still pre-empted: leave slot12a.paused as the handoff. Writing
                 # slot12a.done would let #12 start on an unfinished official set.
                 self.write_handoff = False
-                self.log(f"still paused ({PREEMPT_MARKER} written); not writing {cfg.done_marker}")
+                self.log(f"still paused ({cfg.preempt_marker} written); not writing {cfg.done_marker}")
             if (
                 self.write_handoff
                 and cfg.done_marker == SLOT12A_DONE
@@ -1418,8 +1466,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--think-off",
         action="store_true",
-        help="official H1 config: thinking off, max_tokens 1024, 180 s per-call timeout; "
-        "results go to banking_qwen3-4b-q4_K_M.nothink.jsonl; include the mcp-time sample",
+        help="official H1 config: qwen3:8b thinking off, max_tokens 1024, 180 s per-call "
+        "and per-episode timeout; results go to banking_qwen3-8b.nothink.jsonl; include the mcp-time sample",
+    )
+    parser.add_argument(
+        "--allow-display-procs",
+        action="store_true",
+        help="treat nvidia-smi compute-app rows for dwm.exe and explorer.exe as non-blocking "
+        "(WDDM desktop compositor). Off by default; official slot #13 passes this flag.",
     )
     parser.add_argument(
         "--workers",
@@ -1453,9 +1507,10 @@ def main(argv: list[str] | None = None) -> int:
     # #12a defaults: start immediately (launch time / --start-now). The legacy
     # Sat 20:00 earliest start is used only when --phase-a-start is passed.
     # Give-up and the Mon 07:00 hard stop are unchanged.
-    if args.follow_up and args.think_off:
+    official_8b = bool(args.done_marker == SLOT13_DONE)
+    if (args.follow_up and args.think_off) or official_8b or args.think_off:
         if phase_b_deadline == parse_time(DEFAULTS["phase_b_deadline"]):
-            phase_b_deadline = parse_time(SLOT12A_DEADLINE)
+            phase_b_deadline = parse_time(SLOT13_DEADLINE)
     if args.dry_run:
         out = out / "dry-run"
         lock_dir = (args.lock_dir or (out / "gpu-lock")).resolve()
@@ -1463,12 +1518,12 @@ def main(argv: list[str] | None = None) -> int:
         results_file = out / "results" / "raw" / ("SYNTHETIC-" + results_name)
         ops: Any = FakeOps()
         immediate = phase_a_start is None and (
-            args.start_now or (args.follow_up and args.think_off)
+            args.start_now or (args.follow_up and args.think_off) or official_8b
         )
         if immediate:
-            # Launch-time start: the virtual clock is already at Saturday 10:20,
-            # so wait_until is a no-op and the log cannot show a 20:00 wait.
-            dry_start = parse_time(SLOT12A_DRY_NOW)
+            # Launch-time start: the virtual clock is already at Saturday afternoon
+            # for slot #13 (or mid-morning for a #12a dry-run), so wait_until is a no-op.
+            dry_start = parse_time(SLOT13_DRY_NOW if official_8b else SLOT12A_DRY_NOW)
             clock: Any = VirtualClock(dry_start)
         else:
             dry_start = phase_a_start or (phase_b_deadline - timedelta(hours=6))
@@ -1516,9 +1571,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.start_gate is not None
         else (None if (args.follow_up or args.think_off or args.stop_live_pid or args.stop_file) else "slot2.done"),
         gate_markers=list(args.gate_markers or ([SLOT12A_GATE] if args.follow_up else [])),
-        allow_idle_gate=bool(args.follow_up or args.gate_markers),
-        done_marker=args.done_marker or (SLOT12A_DONE if args.follow_up else "slot4.done"),
-        honor_preempt=bool(args.follow_up or args.done_marker == SLOT12A_DONE),
+        allow_idle_gate=bool(args.follow_up or args.think_off or args.gate_markers),
+        done_marker=args.done_marker
+        or (SLOT12A_DONE if args.follow_up else "slot4.done"),
+        honor_preempt=bool(
+            args.follow_up
+            or args.think_off
+            or args.done_marker in {SLOT12A_DONE, SLOT13_DONE}
+        ),
+        preempt_marker=(
+            SLOT13_PAUSED
+            if (args.done_marker == SLOT13_DONE or (args.think_off and args.done_marker != SLOT12A_DONE))
+            else PREEMPT_MARKER
+        ),
+        allow_display_procs=bool(args.allow_display_procs),
         dry_run=args.dry_run,
         dry_episode_s=args.dry_episode_s,
         log_dir=log_dir,

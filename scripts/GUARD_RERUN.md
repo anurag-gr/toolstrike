@@ -1,3 +1,22 @@
+# ToolStrike guard re-run (Local Cost Ladder slot #12)
+
+## Current official config (after the 8B H1 amendment)
+
+The guard uses the **same qwen3:8b thinking-off config** as slot #13 (digest pin `500a1f067a9f…`, `reasoning_effort` none, `max_tokens` 1024, 180 s per-call and per-episode timeout). It waits for `%USERPROFILE%\gpu-lock\slot13.done` and copies (never modifies)
+
+`%USERPROFILE%\toolstrike-eval-8b\results\raw\banking_qwen3-8b.nothink.jsonl`
+
+into this checkout. Launch with `-AllowDisplayProcs` on this WDDM laptop. The Sunday 6:00 AM ET not-before, Monday 5:00 AM give-up, Monday 6:45 AM hard stop, and `slot12t.done` handoff are unchanged. Do not point this at `toolstrike-eval-nothink`.
+
+```powershell
+cd $env:USERPROFILE\toolstrike-guard
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\guard_rerun.ps1 -AllowDisplayProcs -Detach
+```
+
+If the official run finishes before Sunday 6:00 AM ET, launch anyway; the process waits for the window and for `slot13.done`. Override `--not-before` only if a same-session start is separately approved.
+
+The historical `slot12a.done` / 4B path notes below are left for the record.
+
 # ToolStrike guard re-run (Local Cost Ladder slot #12, Sun 2026-11-29 to Mon 2026-11-30)
 
 A separate script, approved once, that is **not** part of `overnight.ps1`. Free local resources only: Ollama on
