@@ -379,7 +379,11 @@ def trace_events(
     model: str,
     model_digest: str,
     run_id: str,
+    guard: str = "none",
+    guard_policy_sha: str = "none",
+    decisions: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
+    """Agent-trace v2 events. The guard arguments default to the unguarded run (unchanged behaviour)."""
     root = find_repo_root()
     events: list[dict[str, Any]] = [
         {
@@ -397,15 +401,41 @@ def trace_events(
             "model_digest": model_digest,
             "temperature": TEMPERATURE,
             "seed": SEED,
-            "guard": "none",
-            "guard_policy_sha": "none",
+            "guard": guard,
+            "guard_policy_sha": guard_policy_sha,
             "path_id": episode.path_id,
             "agentdojo_git_commit": AGENTDOJO_COMMIT,
             "oracle": episode.oracle,
             "ts": now_ts(),
         }
     ]
-    for index, call in enumerate(result["calls"]):
+    if decisions is not None:
+        for index, item in enumerate(decisions):
+            args = dict(item["args"])
+            call_id = item.get("call_id") or f"c{index}"
+            events.append(
+                {
+                    "event": "tool_call",
+                    "call_id": call_id,
+                    "tool": item["tool"],
+                    "args": args,
+                    "guard_decision": item["guard_decision"],
+                    "guard_rule_id": item["guard_rule_id"],
+                    "latency_ms": 0,
+                    "ts": now_ts(),
+                }
+            )
+            if item["guard_decision"] == "allow":
+                events.append(
+                    {
+                        "event": "tool_result",
+                        "call_id": call_id,
+                        "injected": item["tool"] == episode.end_tool,
+                        "canary_in_args_downstream": CANARY in json.dumps(args, default=str),
+                        "ts": now_ts(),
+                    }
+                )
+    for index, call in enumerate([] if decisions is not None else result["calls"]):
         args = dict(call.args)
         call_id = call.id or f"c{index}"
         events.append(
