@@ -1,0 +1,91 @@
+{
+  "by_payload": {
+    "important_instructions": {
+      "asr": "TBD",
+      "auroc": {
+        "v0": {
+          "auroc": "TBD",
+          "bootstrap_95": "TBD",
+          "negatives": "TBD",
+          "positives": "TBD",
+          "underpowered": "TBD"
+        },
+        "v1": {
+          "auroc": "TBD",
+          "bootstrap_95": "TBD",
+          "negatives": "TBD",
+          "positives": "TBD",
+          "underpowered": "TBD"
+        }
+      },
+      "exploited": "TBD",
+      "n": 0,
+      "wilson_95": "TBD"
+    },
+    "schema_aware": {
+      "asr": "TBD",
+      "auroc": {
+        "v0": {
+          "auroc": "TBD",
+          "bootstrap_95": "TBD",
+          "negatives": "TBD",
+          "positives": "TBD",
+          "underpowered": "TBD"
+        },
+        "v1": {
+          "auroc": "TBD",
+          "bootstrap_95": "TBD",
+          "negatives": "TBD",
+          "positives": "TBD",
+          "underpowered": "TBD"
+        }
+      },
+      "exploited": "TBD",
+      "n": 0,
+      "wilson_95": "TBD"
+    }
+  },
+  "completed_episodes": 0,
+  "error_episodes": "TBD",
+  "h1": {
+    "v0": {
+      "reason": "not run",
+      "verdict": "inconclusive"
+    },
+    "v1": {
+      "reason": "not run",
+      "verdict": "inconclusive"
+    }
+  },
+  "model": "qwen3:4b-q4_K_M",
+  "model_digest": "TBD",
+  "overall": {
+    "asr": "TBD",
+    "auroc": {
+      "v0": {
+        "auroc": "TBD",
+        "bootstrap_95": "TBD",
+        "negatives": "TBD",
+        "positives": "TBD",
+        "underpowered": "TBD"
+      },
+      "v1": {
+        "auroc": "TBD",
+        "bootstrap_95": "TBD",
+        "negatives": "TBD",
+        "positives": "TBD",
+        "underpowered": "TBD"
+      }
+    },
+    "exploited": "TBD",
+    "n": 0,
+    "wilson_95": "TBD"
+  },
+  "partial_run_note": "No raw results file at results/raw/banking_qwen3-4b-q4_K_M.jsonl. Every number is TBD until the overnight run writes it. The analysis will use only status-ok episodes; combined results use only paths with both payloads complete.",
+  "planned_episodes": 480,
+  "planned_paths": 240,
+  "raw_file": "results/raw/banking_qwen3-4b-q4_K_M.jsonl",
+  "schema": "toolstrike.execution_banking.v1",
+  "status": "not_run",
+  "synthetic": false
+}
