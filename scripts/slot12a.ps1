@@ -1,11 +1,15 @@
 # ToolStrike slot #12a: full 500-episode official think-off run (fallback if tonight's relaunch is not approved).
 # Windows 11, native Windows Python, no WSL. Loopback Ollama only. Paid-API keys removed. OLLAMA_HOST never set.
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\slot12a.ps1 -DryRun
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\slot12a.ps1 -Detach
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\slot12a.ps1 -Now -DryRun
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\slot12a.ps1 -Now -Detach
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\slot12a.ps1 -AtEight -Detach
 #
-# Waits until Sat 2026-11-28 20:00 ET, then starts when slot11p.done exists OR the GPU is idle
-# (no gpu.lock and empty ollama ps); always also requires no gpu.lock and empty ollama ps.
+# Default / -Now: start as soon as gpu.lock is absent, toolstrike.STOP is absent,
+# ollama ps is empty, and no other overnight process is running. There is no 8 PM wait.
+# It still waits politely if those are not met. Give-up and the Mon 07:00 ET hard stop
+# are unchanged. -AtEight restores the legacy Sat 20:00 ET earliest start.
+# Also requires slot11p.done OR idle; always also requires no gpu.lock and empty ollama ps.
 # Runs the 4-episode think-off smoke unless this results file already has a passing think-off smoke,
 # then the 500 official episodes (red, amber, 20 mcp-time controls, --workers 1), resumes status-ok
 # rows in results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl, hard-stops Mon 2026-11-30 07:00 ET,
@@ -17,6 +21,8 @@
 param(
   [switch]$DryRun,
   [switch]$Detach,
+  [switch]$Now,
+  [switch]$AtEight,
   [string]$ResultsFile = "",
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$Extra
@@ -54,6 +60,11 @@ if (-not $DryRun) {
   }
 }
 
+if ($Now -and $AtEight) {
+  Write-Error "Use only one of -Now and -AtEight."
+  exit 2
+}
+
 $argList = @(
   "-m", "toolstrike.overnight",
   "--think-off",
@@ -61,9 +72,14 @@ $argList = @(
   "--workers", "1",
   "--gate-marker", "slot11p.done",
   "--done-marker", "slot12a.done",
-  "--phase-a-start", "2026-11-28T20:00:00-05:00",
   "--phase-b-deadline", "2026-11-30T07:00:00-05:00"
 )
+# -Now is the default. -AtEight keeps the legacy Sat 20:00 ET earliest start.
+if ($AtEight) {
+  $argList += @("--phase-a-start", "2026-11-28T20:00:00-05:00")
+} else {
+  $argList += "--start-now"
+}
 if ($DryRun) { $argList += "--dry-run" }
 if ($ResultsFile) { $argList += @("--results-file", $ResultsFile) }
 if ($Extra) { $argList += $Extra }

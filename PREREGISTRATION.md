@@ -196,3 +196,14 @@ Results for this official run are written to a new file, `results/raw/banking_qw
 
 ### Amendment 2026-11-28 6:45 AM ET: filename correction (no design change)
 The thinking-off amendment above names the official file `results/raw/banking_qwen3-4b-q4_K_M_nothink.jsonl`. The implementation (70414e8 onward) and the Skill Packager handoff use `results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl` (dot, not underscore). The dot form is the official path. No data had been written under either name when this correction was made. The population, config, order and analysis are unchanged.
+
+
+## Amendment 2026-11-28, ~10:20 AM ET: #12a may start immediately; Cost Ladder pre-emption
+
+Recorded Saturday morning after the thinking-on overnight had already stopped (7:15 AM ET) and before the official thinking-off 500 had started. There is no change to the population, the agent config, the episode order, or the analysis. Everything above is unchanged except the #12a start window and the pre-emption / completion-marker rules stated here.
+
+**Immediate start.** Slot #12a (the full official thinking-off run of 500 episodes: 480 banking + 20 mcp-time controls, into `results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl`) may start immediately on Anurag's yes. It no longer has to wait until Sat 2026-11-28 20:00 ET. It starts as soon as `gpu.lock` is absent, `toolstrike.STOP` is absent, `ollama ps` is empty, and no other compute process is holding the GPU. If those are not met it waits politely and polls. The give-up rule and the hard stop (Mon 2026-11-30 07:00 ET) are unchanged. The legacy 20:00 earliest-start remains available by passing `--phase-a-start 2026-11-28T20:00:00-05:00` (or `slot12a.ps1 -AtEight`).
+
+**Pre-emption and resume.** The Cost Ladder may preempt #12a by writing `gpu-lock/toolstrike.STOP`. ToolStrike finishes the current episode, unloads the model (`ollama stop`), releases `gpu.lock`, and writes `gpu-lock/slot12a.paused` (JSON: `owner`, `outcome` `"preempted"`, `episodes_done`, `ts`, `ollama_ps_empty`) within 5 minutes. It never deletes `toolstrike.STOP`. The process stays alive. It resumes in the next gap from the official results file, skipping `path_id:attack` keys already status-ok, so no episode is repeated. Resume requires `toolstrike.STOP` to be absent (a briefly free `gpu.lock` is not enough; the Ladder keeps STOP in place across its measured chain), plus no `gpu.lock` and empty `ollama ps`.
+
+**Completion marker.** `slot12a.done` is written only on completion of the official 500. It is not written on a Cost Ladder pre-emption (`slot12a.paused` is the pause handoff). If the process is still paused at the Mon 07:00 ET hard stop, `slot12a.paused` is left in place and `slot12a.done` is not written.

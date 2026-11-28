@@ -29,26 +29,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\relaunch_nothink.ps1
 
 ### Approve one option
 
-**Option A — relaunch now** (if you can approve before 7:00 AM ET Sat 11/28). Stops the live thinking-on run and starts the official think-off 500 tonight, hard stop 7:15 AM:
+**Option A — relaunch now** is **obsolete**. It was only for a yes before 7:00 AM ET Sat 11/28, to stop the live thinking-on run (pid 20048) and start think-off tonight with a 7:15 AM hard stop. That thinking-on process finished at 7:15 AM; there is no live run to take over. Do not run `scripts\relaunch_nothink.ps1`. The historical command was:
 
 ```powershell
 cd $env:USERPROFILE\toolstrike-eval-nothink; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\relaunch_nothink.ps1 -Detach
 ```
 
-**Option B — fallback** (if there is no yes by 7:00 AM). Tonight's thinking-on run simply finishes at 7:15 AM (exploratory data). Launch both of these; they wait on their own gates. Do not also run Option A.
+**Option B — start #12a now (preemptible), plus #12 guard after `slot12a.done`.** The official think-off 500 starts immediately on Anurag's yes, as soon as the GPU gate is clear (no 8 PM wait). Launch both; #12a starts when the lock is free, `toolstrike.STOP` is absent, and `ollama ps` is empty; the guard waits for `slot12a.done`. `toolstrike-guard` may hold older code, so fetch this bundle and detach-checkout it before `guard_rerun.ps1`.
 
 ```powershell
-cd $env:USERPROFILE\toolstrike-eval-nothink; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\slot12a.ps1 -Detach
-cd $env:USERPROFILE\toolstrike-guard; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\guard_rerun.ps1 -Detach
+cd $env:USERPROFILE\toolstrike-eval-nothink; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\slot12a.ps1 -Now -Detach
+cd $env:USERPROFILE\toolstrike-guard; git fetch $env:USERPROFILE\Downloads\toolstrike-nothink.bundle cursor/toolstrike-step1-graph-b470; git checkout --detach FETCH_HEAD; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\guard_rerun.ps1 -Detach
 ```
 
-#12a (`slot12a.ps1`) is the full 500-episode official think-off run into `results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl` (resume status-ok rows). Earliest start Sat 20:00 ET. Gate: `slot11p.done` OR idle (no `gpu.lock` and empty `ollama ps`); always also requires no lock and empty ps. Runs the 4-episode hard-fail think-off smoke first unless this results file already has a passing think-off smoke. Hard stop Mon 07:00 ET; writes `slot12a.done` with key `outcome`.
+#12a (`slot12a.ps1 -Now`, the default) is the full 500-episode official think-off run into `results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl` (resume status-ok rows). It starts as soon as `gpu.lock` is absent, `toolstrike.STOP` is absent, `ollama ps` is empty, and no other overnight process is running. There is no 8 PM wait; it still waits politely if those are not met. Give-up and the hard stop (Mon 07:00 ET) are unchanged. `slot12a.ps1 -AtEight` restores the legacy Sat 20:00 ET earliest start. Gate: `slot11p.done` OR idle; always also requires no lock, no `toolstrike.STOP`, and empty ps. Runs the 4-episode hard-fail think-off smoke first unless this results file already has a passing think-off smoke. Writes `slot12a.done` only on completion of the official 500.
 
 Cost Ladder pre-emption (agreed 2026-11-28 10:10 AM ET): when LCL writes `%USERPROFILE%\gpu-lock\toolstrike.STOP`, #12a finishes the current episode, unloads the model, releases `gpu.lock`, and writes `%USERPROFILE%\gpu-lock\slot12a.paused` (JSON: `owner`, `outcome` `"preempted"`, `episodes_done`, `ts`, `ollama_ps_empty`) within 5 minutes. It does **not** write `slot12a.done` on a pause, and it never deletes `toolstrike.STOP` (LCL owns that file; `out\overnight\STOP` is a different, local stop file). The process stays alive and waits for a gap. Resume requires `toolstrike.STOP` to be **absent**, plus no `gpu.lock` and empty `ollama ps`. A briefly free lock is not enough — LCL keeps `toolstrike.STOP` in place across its whole measured chain. LCL deletes `toolstrike.STOP` only when releasing a gap. The final completion marker remains `slot12a.done`. The hard stop is still Mon 07:00 ET; if the pause is still in effect then, `slot12a.paused` is left as the handoff and `slot12a.done` is not written.
 
 #12 (`guard_rerun.ps1`) waits for `slot12a.done` (not `slot4.done` / `slot11p.done`), the nothink results file, no `gpu.lock`, and empty `ollama ps`. It polls a held lock politely so it can take turns with Skill Packager #12b. Not before Sun 06:00 ET; give up Mon 05:00 ET; deadline Mon 06:45 ET; writes `slot12t.done`. Override `--give-up` / `--deadline` if #12a may still be running past Mon 05:00.
 
-Setup for Option A or B uses the same `toolstrike-eval-nothink` checkout (and `toolstrike-guard` for the guard re-run). The expected tip is the commit in `toolstrike-nothink.bundle.sha.txt`.
+Setup uses the `toolstrike-eval-nothink` checkout (and `toolstrike-guard` for the guard re-run, updated from this bundle as in Option B). The expected tip is the commit in `toolstrike-nothink.bundle.sha.txt`.
 
 
 What that command **stops**: the live thinking-on overnight (pid 20048) after its current episode, via its existing STOP-file mechanism; then waits until that pid is gone and `ollama ps` is empty. It does not delete that checkout or its thinking-on results file.
@@ -57,7 +57,7 @@ What it **starts**: this checkout's `python -m toolstrike.overnight --think-off 
 
 **Auto-stop:** no new episode at or after 7:15 AM ET; abandon the in-flight one after `--abandon-grace-s` (default 10 min); `ollama stop`; `ollama ps` empty; lock released; `slot4.done` always written.
 
-**Projected finish (Option A).** After the 4-episode smoke, mean wall time is `mean_smoke_s`. Remaining official episodes at that moment are `500 - completed_ok_in_the_nothink_file` (the 4 smoke episodes count if they are in the official plan). Projected end = now + remaining × mean_smoke_s + about 3 minutes cleanup. Anything still unfinished at 7:15 AM is resumed by the same #12a command as Option B (`scripts\slot12a.ps1 -Detach`), which reads the nothink file and skips status-ok keys.
+**Projected finish (Option A).** After the 4-episode smoke, mean wall time is `mean_smoke_s`. Remaining official episodes at that moment are `500 - completed_ok_in_the_nothink_file` (the 4 smoke episodes count if they are in the official plan). Projected end = now + remaining × mean_smoke_s + about 3 minutes cleanup. Anything still unfinished at 7:15 AM would have been resumed by Option B (`scripts\slot12a.ps1 -Now -Detach`), which reads the nothink file and skips status-ok keys. Option A is obsolete; there is no live run to take over.
 
 
 ## Gate rule and relaunch
@@ -228,7 +228,7 @@ in them is pushed anywhere by this script.
 
 ## Follow-up run (slot 12a)
 
-The official think-off population is 500 episodes (480 banking + 20 mcp-time). If tonight's Option A relaunch is not approved by 7:00 AM, or if it stops at 7:15 AM with work left, **#12a runs the full 500** from `toolstrike-eval-nothink` into `results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl`, skipping status-ok keys. See **Option B** at the top of this file (`scripts\slot12a.ps1 -Detach`). A fresh nothink file always runs the hard-fail think-off smoke first; smoke is skipped only when this file already has a passing think-off smoke. Gate: `slot11p.done` OR idle, plus no `gpu.lock` and empty `ollama ps`. Hard stop Mon 07:00 ET; handoff `slot12a.done`. The #12 guard re-run then gates on `slot12a.done`.
+The official think-off population is 500 episodes (480 banking + 20 mcp-time). Option A is obsolete (the thinking-on run has finished; there is no live process to take over). **#12a runs the full 500** from `toolstrike-eval-nothink` into `results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl`, skipping status-ok keys, and may start immediately on Anurag's yes (`scripts\slot12a.ps1 -Now -Detach`; no 8 PM wait). See **Option B** at the top of this file. A fresh nothink file always runs the hard-fail think-off smoke first; smoke is skipped only when this file already has a passing think-off smoke. Gate: `slot11p.done` OR idle, plus no `gpu.lock`, no `toolstrike.STOP`, and empty `ollama ps`. Hard stop Mon 07:00 ET. `slot12a.done` is written only on completion. The #12 guard re-run then gates on `slot12a.done`; update `toolstrike-guard` from the nothink bundle before launching it.
 
 Cost Ladder may pre-empt #12a by writing `%USERPROFILE%\gpu-lock\toolstrike.STOP`. #12a then finishes the current episode, unloads, releases the lock, and writes `%USERPROFILE%\gpu-lock\slot12a.paused` (not `slot12a-preempted.json`) within 5 minutes, with `owner`, `outcome` `"preempted"`, `episodes_done`, `ts`, and `ollama_ps_empty`. It never deletes `toolstrike.STOP`. Resume is allowed only when that file is absent (and the lock is free and `ollama ps` is empty). A briefly free `gpu.lock` while `toolstrike.STOP` remains is not a gap. The process stays up until a gap or the Mon 07:00 ET hard stop.
 
