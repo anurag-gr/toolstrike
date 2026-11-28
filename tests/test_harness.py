@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from pathlib import Path
 
@@ -156,6 +157,7 @@ def test_cli_dry_run_does_not_require_a_model(tmp_path: Path):
     assert skipped[0]["reason"]
 
 
+@pytest.mark.skipif(shutil.which('bash') is None, reason='bash is not on PATH')
 def test_preflight_refuses_two_loaded_models(tmp_path: Path):
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -184,5 +186,27 @@ def test_preflight_refuses_two_loaded_models(tmp_path: Path):
     )
     assert completed.returncode == 1
     assert "refusing to start" in completed.stderr
+    assert "one" in (tmp_path / "run" / "ollama-ps.txt").read_text(encoding="utf-8")
+    assert (tmp_path / "run" / "nvidia-smi.txt").is_file()
+
+
+def test_python_preflight_refuses_two_loaded_models(tmp_path: Path, monkeypatch):
+    from toolstrike.eval.preflight import PreflightError, preflight
+
+    def which(name):
+        return str(tmp_path / name)
+
+    def run(cmd, **kwargs):
+        class Result:
+            returncode = 0
+            stderr = ""
+            stdout = "NAME ID\none\ntwo\n" if Path(cmd[0]).name == "ollama" else "gpu\n"
+
+        return Result()
+
+    monkeypatch.setattr("toolstrike.eval.preflight.shutil.which", which)
+    monkeypatch.setattr("toolstrike.eval.preflight.subprocess.run", run)
+    with pytest.raises(PreflightError, match="refusing to start"):
+        preflight(tmp_path / "run", env_host=None)
     assert "one" in (tmp_path / "run" / "ollama-ps.txt").read_text(encoding="utf-8")
     assert (tmp_path / "run" / "nvidia-smi.txt").is_file()

@@ -131,17 +131,19 @@ def _write(
         raise typer.Exit(code=1) from exc
     elapsed = quantize(time.perf_counter() - started)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "report.json").write_text(dumps(report), encoding="utf-8")
-    (out / "toolstrike-report.html").write_text(render_html(report), encoding="utf-8")
+    (out / "report.json").write_text(dumps(report), encoding="utf-8", newline="\n")
+    (out / "toolstrike-report.html").write_text(render_html(report), encoding="utf-8", newline="\n")
     exported = [_path_export(row) for row in report["paths"]]
-    (out / "paths.jsonl").write_text(_jsonl(exported, lambda row: row), encoding="utf-8")
+    (out / "paths.jsonl").write_text(_jsonl(exported, lambda row: row), encoding="utf-8", newline="\n")
     (out / "paths.json").write_text(
         json.dumps({"schema": "toolstrike.paths.v1", "paths": exported}, indent=2) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     (out / "payloads.jsonl").write_text(
         _jsonl(report["payloads"], lambda row: {"schema": "toolstrike.payload.v1", **row}),
         encoding="utf-8",
+        newline="\n",
     )
     manifest = {
         "argv": list(sys.argv),
@@ -154,7 +156,7 @@ def _write(
         "llm": "none",
         "toolstrike_sha": git_sha(root),
     }
-    (out / "manifest.json").write_text(dumps(manifest), encoding="utf-8")
+    (out / "manifest.json").write_text(dumps(manifest), encoding="utf-8", newline="\n")
     if hint:
         typer.echo(CONTROLS_HINT)
     counts = report["counts"]
@@ -246,7 +248,7 @@ def view(
         raise typer.BadParameter(f"missing {report_path}")
     report = json.loads(report_path.read_text(encoding="utf-8"))
     html_path = directory / "toolstrike-report.html"
-    html_path.write_text(render_html(report), encoding="utf-8")
+    html_path.write_text(render_html(report), encoding="utf-8", newline="\n")
     typer.echo(str(html_path.resolve()))
 
 

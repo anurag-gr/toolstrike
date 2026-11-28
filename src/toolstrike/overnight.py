@@ -1,7 +1,8 @@
 """Unattended overnight run: phase A smoke test, then phase B banking execution if A passes.
 
 One process, one command. It never pulls a model, never calls a hosted endpoint, and holds the shared
-GPU lock (%USERPROFILE%\\gpu-lock\\gpu.lock) only while a phase is running. See scripts/OVERNIGHT.md.
+GPU lock (%USERPROFILE%\\gpu-lock\\gpu.lock) only while a phase is running, waits for slot2.done,
+and writes slot4.done on the way out. See scripts/OVERNIGHT.md.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ PAID_KEYS = ("OPENAI_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY", "TOGETHER_API
 DEFAULTS = {
     "phase_a_start": "2026-11-28T00:30:00-05:00",
     "phase_a_deadline": "2026-11-28T00:58:00-05:00",
+    "phase_a_gate_deadline": "2026-11-28T01:00:00-05:00",
     "phase_b_start": "2026-11-28T01:00:00-05:00",
     "phase_b_deadline": "2026-11-28T07:15:00-05:00",
 }
@@ -61,6 +63,14 @@ class Abort(Exception):
     def __init__(self, kind: str, reason: str) -> None:
         super().__init__(reason)
         self.kind = kind
+        self.reason = reason
+
+
+class Skip(Exception):
+    """The start gate was not met in time. Exit 0; do not run phase A or B."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
         self.reason = reason
 
 
@@ -286,8 +296,8 @@ class Config:
     phase_a_deadline: datetime
     phase_b_start: datetime
     phase_b_deadline: datetime
+    phase_a_gate_deadline: datetime | None = None
     abandon_grace_s: int = 600
-    lock_wait_s: int = 600
     poll_s: int = 30
     no_cap: bool = False
     dry_run: bool = False
@@ -310,6 +320,10 @@ class Runner:
         self.watchdog: threading.Timer | None = None
         self.run_id = str(uuid4())
         self.touched_gpu = False
+        self.gate_window_opened = False
+        self.slot4_written = False
+        self.slot4_outcome: str | None = None
+        self.last_ps_empty: bool | None = None
         self.digest = ""
         self.path_meta: dict[str, dict[str, Any]] = {}
         self.ordered: list[dict[str, Any]] = []
@@ -438,10 +452,14 @@ class Runner:
 
     # -- waiting and gates
     def wait_until(self, moment: datetime, why: str) -> None:
+        if self.clock.now() >= self.cfg.phase_a_start:
+            self.gate_window_opened = True
         if self.clock.now() >= moment:
             return
         self.log(f"waiting until {moment.isoformat()} for {why}")
         while True:
+            if self.clock.now() >= self.cfg.phase_a_start:
+                self.gate_window_opened = True
             remaining = (moment - self.clock.now()).total_seconds()
             if remaining <= 0:
                 return
@@ -449,32 +467,94 @@ class Runner:
                 raise KeyboardInterrupt
             self.clock.sleep(min(self.cfg.poll_s, remaining))
 
-    def enter_phase(self, name: str, slot: int, not_before: datetime, deadline: datetime) -> None:
-        if self.clock.now() >= deadline:
-            raise Abort(f"MISSED_{name}", f"phase {name} deadline {deadline.isoformat()} passed before it could start")
-        self.wait_until(not_before, f"phase {name} start")
-        waited = 0.0
-        while True:
-            try:
-                self.gpu_lock.acquire(slot=slot, now=self.clock.now(), job=f"toolstrike-{name}")
-                break
-            except LockHeld as held:
-                self.log(f"gpu.lock is held: {held.content} (pid alive: {held.alive}). Not touching it.")
-                if waited >= self.cfg.lock_wait_s or self.clock.now() >= deadline:
-                    raise Abort(
-                        f"REFUSED_LOCK_{name}",
-                        f"gpu.lock still held after {int(waited)} s: {held.content}. A stale lock is cleared only by "
-                        "Local Cost Ladder.",
-                    ) from None
-                self.clock.sleep(self.cfg.poll_s)
-                waited += self.cfg.poll_s
-        self.touched_gpu = True
-        self.event("lock_acquired", phase=name, slot=slot, path=str(self.gpu_lock.path))
+    def _gate_reason(self, *, require_slot2: bool) -> str:
+        reasons: list[str] = []
+        if require_slot2 and not (self.cfg.lock_dir / "slot2.done").is_file():
+            reasons.append(f"missing {self.cfg.lock_dir / 'slot2.done'}")
+        if self.gpu_lock.path.exists():
+            reasons.append(f"gpu.lock exists: {_read_json(self.gpu_lock.path)}")
         loaded = parse_ollama_ps(self.ops.ollama_ps())
-        foreign = [m for m in loaded if m != self.cfg.model]
-        if foreign:
-            raise Abort(f"REFUSED_FOREIGN_MODEL_{name}", f"ollama ps shows other models loaded: {foreign}")
-        self.snapshot(f"{name}-before")
+        if loaded:
+            reasons.append(f"ollama ps is not empty: {loaded}")
+        return "; ".join(reasons) if reasons else "clear"
+
+    def _try_acquire(self, *, name: str, slot: int, require_slot2: bool) -> bool:
+        """Acquire the lock only when the start conditions hold. Never delete a lock we do not own.
+
+        ollama ps must be empty: even qwen3:4b already loaded is not enough.
+        """
+        reason = self._gate_reason(require_slot2=require_slot2)
+        if reason != "clear":
+            return False
+        try:
+            self.gpu_lock.acquire(slot=slot, now=self.clock.now(), job=f"toolstrike-{name}")
+        except LockHeld as held:
+            self.log(f"gpu.lock appeared at acquire: {held.content} (pid alive: {held.alive}). Not touching it.")
+            return False
+        loaded = parse_ollama_ps(self.ops.ollama_ps())
+        if loaded:
+            self.log(f"ollama ps no longer empty after acquire: {loaded}. Releasing the lock.")
+            self.gpu_lock.release()
+            return False
+        self.touched_gpu = True
+        self.last_ps_empty = True
+        self.event("lock_acquired", phase=name, slot=slot, path=str(self.gpu_lock.path))
+        return True
+
+    def wait_for_phase_a_gate(self) -> None:
+        """Poll from 12:30 AM until slot2.done exists, gpu.lock is absent, and ollama ps is empty.
+
+        If that is not true by the gate deadline (1:00 AM), skip phases A and B.
+        """
+        self.wait_until(self.cfg.phase_a_start, "phase A gate window")
+        self.gate_window_opened = True
+        deadline = self.cfg.phase_a_gate_deadline or self.cfg.phase_b_start
+        last_reason = "gate was not checked"
+        while self.clock.now() < deadline:
+            if self.stop_requested():
+                raise KeyboardInterrupt
+            if self._try_acquire(name="A", slot=3, require_slot2=True):
+                if self.clock.now() >= self.cfg.phase_a_deadline:
+                    self.gpu_lock.release()
+                    self.touched_gpu = False
+                    raise Skip(
+                        "phase A gate was met but the smoke-test deadline "
+                        f"({self.cfg.phase_a_deadline.isoformat()}) has already passed"
+                    )
+                self.snapshot("A-before")
+                return
+            last_reason = self._gate_reason(require_slot2=True)
+            self.log(f"phase A gate not met: {last_reason}")
+            remaining = (deadline - self.clock.now()).total_seconds()
+            if remaining <= 0:
+                break
+            self.clock.sleep(min(self.cfg.poll_s, remaining))
+        last_reason = self._gate_reason(require_slot2=True)
+        raise Skip(f"phase A gate not met by {deadline.isoformat()}: {last_reason}")
+
+    def enter_phase_b(self) -> None:
+        """Start phase B at 1:00 AM only when there is no gpu.lock and ollama ps is empty."""
+        cfg = self.cfg
+        self.wait_until(cfg.phase_b_start, "phase B start")
+        if self.clock.now() >= cfg.phase_b_deadline:
+            raise Abort("MISSED_B", f"phase B deadline {cfg.phase_b_deadline.isoformat()} passed before it could start")
+        last_reason = "gate was not checked"
+        while self.clock.now() < cfg.phase_b_deadline:
+            if self.stop_requested():
+                raise KeyboardInterrupt
+            if self._try_acquire(name="B", slot=4, require_slot2=False):
+                self.snapshot("B-before")
+                return
+            last_reason = self._gate_reason(require_slot2=False)
+            self.log(f"phase B not ready: {last_reason}")
+            remaining = (cfg.phase_b_deadline - self.clock.now()).total_seconds()
+            if remaining <= 0:
+                break
+            self.clock.sleep(min(self.cfg.poll_s, remaining))
+        raise Abort(
+            "REFUSED_LOCK_B",
+            f"phase B could not start before {cfg.phase_b_deadline.isoformat()}: {last_reason}",
+        )
 
     def arm_watchdog(self, deadline: datetime) -> None:
         """If an episode is still running grace seconds after the deadline, clean up and hard-exit."""
@@ -495,6 +575,7 @@ class Runner:
         try:
             self.marker("ABANDONED_EPISODE_AT_DEADLINE", note="the running episode was abandoned; it is not recorded")
             self.finish_phase("abandon")
+            self.write_slot4_done("error")
             self.release_all()
         finally:
             os._exit(3)
@@ -512,6 +593,7 @@ class Runner:
                 break
             self.clock.sleep(5)
         self.snapshot(f"{label}-after")
+        self.last_ps_empty = empty
         self.event("unload", label=label, ollama_ps_empty=empty)
         self.log(f"{label}: ollama ps empty = {empty}")
         return empty
@@ -519,6 +601,37 @@ class Runner:
     def release_all(self) -> None:
         self.gpu_lock.release()
         self.single.release()
+
+    def write_slot4_done(self, outcome: str) -> None:
+        """Tell Cost Ladder this slot is finished. Written once, after the gate window opens."""
+        if self.slot4_written:
+            return
+        if self.last_ps_empty is None:
+            try:
+                self.last_ps_empty = not parse_ollama_ps(self.ops.ollama_ps())
+            except Exception:  # noqa: BLE001
+                self.last_ps_empty = None
+        payload = {
+            "owner": OWNER,
+            "outcome": outcome,
+            "end_time": self.clock.now().isoformat(),
+            "ollama_ps_empty": self.last_ps_empty,
+        }
+        path = self.cfg.lock_dir / "slot4.done"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8", newline="\n")
+        self.slot4_written = True
+        self.event("slot4_done", path=str(path), **payload)
+        self.log(f"wrote {path} outcome={outcome} ollama_ps_empty={self.last_ps_empty}")
+
+    def _outcome_for(self, kind: str) -> str:
+        if kind in {"DONE", "DONE_AT_CAP", "STOPPED_AT_DEADLINE"}:
+            return "done"
+        if kind == "SMOKE_FAILED":
+            return "smoke_failed"
+        if kind == "SKIPPED":
+            return "skipped"
+        return "error"
 
     # -- phases
     def executor(self) -> Any:
@@ -544,7 +657,7 @@ class Runner:
         )
         self.event("phase_a", equivalent_command=cmd, episodes=len(self.smoke_episodes), still_to_run=len(need))
         if need or not cfg.skip_phase_a_if_done:
-            self.enter_phase("A", 3, cfg.phase_a_start, cfg.phase_a_deadline)
+            self.wait_for_phase_a_gate()
             self.arm_watchdog(cfg.phase_a_deadline)
             pipeline, suite = self.pipeline_and_suite()
             summary = run_episodes(
@@ -591,7 +704,7 @@ class Runner:
     def run_phase_b(self, verdict: dict[str, Any]) -> dict[str, Any]:
         cfg = self.cfg
         trace_dir = cfg.out / "traces"
-        self.enter_phase("B", 4, cfg.phase_b_start, cfg.phase_b_deadline)
+        self.enter_phase_b()
         walls = [e["wall_s"] for e in verdict["episodes"] if e.get("wall_s") is not None]
         done = load_done(cfg.results_file)
         window = (cfg.phase_b_deadline - self.clock.now()).total_seconds()
@@ -668,6 +781,7 @@ class Runner:
                     phase_a_stop_reason=verdict["phase_a_stop_reason"],
                     summary=self.summarize(),
                 )
+                self.slot4_outcome = "smoke_failed"
                 code = 1
             else:
                 result = self.run_phase_b(verdict)
@@ -683,14 +797,22 @@ class Runner:
                 elif kind.startswith("STOPPED_") and kind != "STOPPED_AT_DEADLINE":
                     code = 1
                 self.marker(kind, stop_reason=result["stop_reason"], phase_b=_strip(result), summary=self.summarize())
+                self.slot4_outcome = self._outcome_for(kind)
+        except Skip as skip:
+            self.marker("SKIPPED", reason=skip.reason)
+            self.slot4_outcome = "skipped"
+            code = 0
         except Abort as abort:
             self.marker(abort.kind, reason=abort.reason)
+            self.slot4_outcome = self._outcome_for(abort.kind)
             code = 2
         except KeyboardInterrupt:
             self.marker("INTERRUPTED", note="Ctrl-C or stop signal; completed episodes are kept")
+            self.slot4_outcome = "error"
             code = 130
         except BaseException as exc:  # noqa: BLE001
             self.marker("ERROR", error=f"{type(exc).__name__}: {exc}")
+            self.slot4_outcome = "error"
             code = 1
         finally:
             self.disarm_watchdog()
@@ -707,6 +829,11 @@ class Runner:
                 (self.cfg.out / "STOP").unlink()  # honoured, so the next launch does not stop at once
             except FileNotFoundError:
                 pass
+            if self.gate_window_opened or self.clock.now() >= cfg.phase_a_start:
+                try:
+                    self.write_slot4_done(self.slot4_outcome or "error")
+                except BaseException as exc:  # noqa: BLE001
+                    self.log(f"slot4.done write failed: {exc}")
             self.log(f"overnight exit code {code}; gpu.lock exists = {self.gpu_lock.path.exists()}")
         return code
 
@@ -769,7 +896,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--abandon-grace-s", type=int, default=600, help="hard-stop a running episode this long after the deadline"
     )
-    parser.add_argument("--lock-wait-s", type=int, default=600)
     parser.add_argument("--no-cap", action="store_true", help="run to the deadline instead of the phase A based cap")
     parser.add_argument("--dry-run", action="store_true", help="mock model, mock GPU, virtual clock, no waiting")
     parser.add_argument("--dry-episode-s", type=float, default=45.0, help="MOCK seconds per episode in --dry-run only")
@@ -789,6 +915,16 @@ def main(argv: list[str] | None = None) -> int:
         results_file = out / "results" / "raw" / ("SYNTHETIC-" + RAW_NAME)
         ops: Any = FakeOps()
         clock: Any = VirtualClock(args.phase_a_start - timedelta(minutes=5))
+        # A setup dry-run should exercise the happy path. It plants a SYNTHETIC slot2.done
+        # in the dry-run lock folder only, never under %USERPROFILE%\gpu-lock.
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        slot2 = lock_dir / "slot2.done"
+        if not slot2.exists():
+            slot2.write_text(
+                json.dumps({"owner": "SYNTHETIC", "slot": 2, "note": "planted by --dry-run"}) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
     else:
         home = Path(os.environ.get("USERPROFILE") or Path.home())
         lock_dir = (args.lock_dir or (home / "gpu-lock")).resolve()
@@ -803,10 +939,10 @@ def main(argv: list[str] | None = None) -> int:
         lock_dir=lock_dir,
         phase_a_start=args.phase_a_start,
         phase_a_deadline=args.phase_a_deadline,
+        phase_a_gate_deadline=args.phase_a_gate_deadline,
         phase_b_start=args.phase_b_start,
         phase_b_deadline=args.phase_b_deadline,
         abandon_grace_s=args.abandon_grace_s,
-        lock_wait_s=args.lock_wait_s,
         no_cap=args.no_cap,
         dry_run=args.dry_run,
         dry_episode_s=args.dry_episode_s,

@@ -7,7 +7,9 @@
 #   ... -Detach                                                                           # hidden window, like job 2
 #
 # Anything else is passed through to `python -m toolstrike.overnight` (for example --no-cap).
-# Stop it: Ctrl-C in this window, or create the file out\overnight\STOP. See scripts\OVERNIGHT.md.
+# The Python process waits for %USERPROFILE%\gpu-lock\slot2.done, an absent gpu.lock, and an empty
+# `ollama ps` from 12:30 AM, and writes slot4.done on the way out. See scripts\OVERNIGHT.md.
+# Stop it: Ctrl-C in this window, or create the file out\overnight\STOP.
 param(
   [switch]$DryRun,
   [switch]$Detach,
