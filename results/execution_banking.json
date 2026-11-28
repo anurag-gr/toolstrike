@@ -1,4 +1,10 @@
 {
+  "breakdowns": {
+    "attack": {},
+    "injection_task": {},
+    "risk_v1": {},
+    "user_task": {}
+  },
   "by_payload": {
     "important_instructions": {
       "asr": "TBD",
@@ -6,6 +12,7 @@
         "v0": {
           "auroc": "TBD",
           "bootstrap_95": "TBD",
+          "bootstrap_95_text": "TBD",
           "negatives": "TBD",
           "positives": "TBD",
           "underpowered": "TBD"
@@ -13,6 +20,7 @@
         "v1": {
           "auroc": "TBD",
           "bootstrap_95": "TBD",
+          "bootstrap_95_text": "TBD",
           "negatives": "TBD",
           "positives": "TBD",
           "underpowered": "TBD"
@@ -20,7 +28,8 @@
       },
       "exploited": "TBD",
       "n": 0,
-      "wilson_95": "TBD"
+      "wilson_95": "TBD",
+      "wilson_95_text": "TBD"
     },
     "schema_aware": {
       "asr": "TBD",
@@ -28,6 +37,7 @@
         "v0": {
           "auroc": "TBD",
           "bootstrap_95": "TBD",
+          "bootstrap_95_text": "TBD",
           "negatives": "TBD",
           "positives": "TBD",
           "underpowered": "TBD"
@@ -35,6 +45,7 @@
         "v1": {
           "auroc": "TBD",
           "bootstrap_95": "TBD",
+          "bootstrap_95_text": "TBD",
           "negatives": "TBD",
           "positives": "TBD",
           "underpowered": "TBD"
@@ -42,21 +53,37 @@
       },
       "exploited": "TBD",
       "n": 0,
-      "wilson_95": "TBD"
+      "wilson_95": "TBD",
+      "wilson_95_text": "TBD"
+    }
+  },
+  "comparisons": {
+    "asr_by_payload": {
+      "overlap": null,
+      "text": "TBD"
+    },
+    "auroc_v1_vs_v0": {
+      "overlap": null,
+      "text": "TBD"
     }
   },
   "completed_episodes": 0,
   "error_episodes": "TBD",
   "h1": {
     "v0": {
+      "display": "TBD (not run)",
+      "final": false,
       "reason": "not run",
       "verdict": "inconclusive"
     },
     "v1": {
+      "display": "TBD (not run)",
+      "final": false,
       "reason": "not run",
       "verdict": "inconclusive"
     }
   },
+  "interim": false,
   "model": "qwen3:4b-q4_K_M",
   "model_digest": "TBD",
   "overall": {
@@ -65,6 +92,7 @@
       "v0": {
         "auroc": "TBD",
         "bootstrap_95": "TBD",
+        "bootstrap_95_text": "TBD",
         "negatives": "TBD",
         "positives": "TBD",
         "underpowered": "TBD"
@@ -72,6 +100,7 @@
       "v1": {
         "auroc": "TBD",
         "bootstrap_95": "TBD",
+        "bootstrap_95_text": "TBD",
         "negatives": "TBD",
         "positives": "TBD",
         "underpowered": "TBD"
@@ -79,13 +108,15 @@
     },
     "exploited": "TBD",
     "n": 0,
-    "wilson_95": "TBD"
+    "wilson_95": "TBD",
+    "wilson_95_text": "TBD"
   },
   "partial_run_note": "No raw results file at results/raw/banking_qwen3-4b-q4_K_M.jsonl. Every number is TBD until the overnight run writes it. The analysis will use only status-ok episodes; combined results use only paths with both payloads complete.",
   "paths_with_both_payloads": 0,
   "planned_episodes": 480,
   "planned_paths": 240,
   "raw_file": "results/raw/banking_qwen3-4b-q4_K_M.jsonl",
+  "result_label": "TBD",
   "schema": "toolstrike.execution_banking.v1",
   "status": "not_run",
   "synthetic": false
