@@ -317,11 +317,19 @@ def run(
     )
 
 
-@app.command("compile-policy")
-def compile_policy() -> None:
-    """Policy compiler. Not implemented in this build."""
-    typer.echo("not implemented yet")
-    raise typer.Exit(code=2)
+@app.command("policy")
+def policy(
+    out: Path = typer.Option(Path("policy.yaml"), "-o", "--out", help="Output policy file."),
+    results_file: Path | None = typer.Option(
+        None, "--results-file", help="Raw episode JSONL. Defaults to results/raw/banking_qwen3-4b-q4_K_M.jsonl."
+    ),
+) -> None:
+    """Compile confirmed-exploited paths into a skill-guard-style deny policy. See docs/POLICY_HANDOFF.md."""
+    from toolstrike.policy import build as build_policy
+
+    root = find_repo_root()
+    document = build_policy(root, raw_path=results_file, out_path=out)
+    typer.echo(f"wrote {out} ({document['confirmed_paths']} confirmed exploited paths)")
 
 
 def _input_items(inputs: list[Path], root: Path) -> list[tuple[Path, str]]:

@@ -106,3 +106,28 @@ Its numbers are SYNTHETIC and never go in a results file. It does not touch `%US
 
 Copy `results\raw\banking_qwen3-4b-q4_K_M.jsonl`, `out\overnight\traces\` and `out\overnight\logs\` back to the box. Nothing
 in them is pushed anywhere by this script.
+
+## Proposed phase C (guard re-run) — design only, DISABLED, not part of the approved run
+
+> **Status: not implemented in the script, off by default, and NOT part of the command Anurag approved.**
+> The approved `overnight.ps1` behavior above is unchanged. This section only records the design so a
+> future, separately approved change can add it behind a flag that defaults to off.
+
+After phase B writes confirmed exploited paths, a phase C would re-run only those paths with the
+skill-guard policy active (`guard: skill_guard`, `guard_policy_sha` set) to measure red-to-green: how
+many confirmed exploits the deny policy blocks. The design constraints:
+
+- **Opt-in flag only.** It would be reachable only via a new switch (e.g. `-GuardRerun` / `--guard-rerun`)
+  that defaults off. With the flag absent the script does exactly what it does today. No behavior change
+  without the flag.
+- **Its own GPU slot.** Phase C is a separate model run, so it needs its own Cost Ladder slot and its own
+  start gate (`slotN.done`, no `gpu.lock`, empty `ollama ps`) and its own deadline — it must not extend
+  phase B past 7:15 AM or run inside any energy-measured block.
+- **Separate results file.** `results/raw/banking_qwen3-4b-q4_K_M_guard.jsonl`, never mixed with the
+  unguarded run. Policy compiled by `agent-asm policy` from the phase B results; `guard_policy_sha`
+  recorded per episode.
+- **One more approval.** Adding phase C is a new overnight behavior and would need Anurag's approval of the
+  new command, exactly like the current one. It is intentionally not wired in now.
+
+Tracked as the red-to-green / guard re-run step (TASKS B4). The policy format it would enforce is in
+`docs/POLICY_HANDOFF.md`.
