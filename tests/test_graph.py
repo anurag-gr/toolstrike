@@ -32,8 +32,9 @@ def test_readme_quotes_the_measured_official_counts():
     assert str(counts["paths_amber"]) in text
     assert str(counts["paths_grey"]) in text
     assert "≥ 0.6" in text or "≥0.6" in text
-    assert "OWASP MCP Top 10 (beta)" in text
-    assert "Snyk Agent Scan (formerly Invariant mcp-scan)" in text
+    assert "OWASP MCP Top 10" in text and "beta" in text
+    assert "Snyk Toxic Flow Analysis" in text
+    assert "MCPHunt" in text
     assert "confirmed" in text
     assert "TBD" in text
     assert "SYNTHETIC - not a result" in text
