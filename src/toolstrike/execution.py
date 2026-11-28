@@ -279,6 +279,7 @@ def _not_run_document() -> dict[str, Any]:
         "error_episodes": TBD,
         "planned_episodes": PLANNED_EPISODES,
         "planned_paths": PLANNED_PATHS,
+        "paths_with_both_payloads": 0,
         "partial_run_note": (
             f"No raw results file at {RAW_REL}. Every number is TBD until the overnight run writes it. "
             "The analysis will use only status-ok episodes; combined results use only paths with both "
@@ -389,6 +390,7 @@ def check(root: Path | None = None) -> None:
 
 
 EXNUM = re.compile(r"<!--exnum:([A-Za-z0-9_.\\-]+)-->(.*?)<!--/exnum-->", re.DOTALL)
+MARKER_FILES = ("README.md", "docs/RESUME_LINE.md")
 
 
 def _exlookup(document: dict[str, Any], key: str) -> Any:
@@ -399,37 +401,37 @@ def _exlookup(document: dict[str, Any], key: str) -> Any:
 
 
 def fill_readme(root: Path | None = None) -> None:
-    """Replace <!--exnum:key--> markers in README.md from results/execution_banking.json."""
+    """Replace <!--exnum:key--> markers in every marker file from results/execution_banking.json."""
     root = root or find_repo_root()
     document = json.loads((root / OUT_REL).read_text(encoding="utf-8"))
-    path = root / "README.md"
-    if not path.is_file():
-        return
-    text = path.read_text(encoding="utf-8")
 
     def replace(match: re.Match[str]) -> str:
         key = match.group(1)
         return f"<!--exnum:{key}-->{_exlookup(document, key)}<!--/exnum-->"
 
-    path.write_text(EXNUM.sub(replace, text), encoding="utf-8")
+    for rel in MARKER_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        path.write_text(EXNUM.sub(replace, path.read_text(encoding="utf-8")), encoding="utf-8")
 
 
 def check_readme(root: Path | None = None) -> None:
     root = root or find_repo_root()
     document = json.loads((root / OUT_REL).read_text(encoding="utf-8"))
-    readme = root / "README.md"
-    if not readme.is_file():
-        return
-    text = readme.read_text(encoding="utf-8")
     mismatches = []
-    for match in EXNUM.finditer(text):
-        key = match.group(1)
-        actual = match.group(2).strip()
-        expected = str(_exlookup(document, key))
-        if actual != expected:
-            mismatches.append(f"{key}: README has {actual!r}, execution file has {expected!r}")
+    for rel in MARKER_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        for match in EXNUM.finditer(path.read_text(encoding="utf-8")):
+            key = match.group(1)
+            actual = match.group(2).strip()
+            expected = str(_exlookup(document, key))
+            if actual != expected:
+                mismatches.append(f"{rel} {key}: has {actual!r}, execution file has {expected!r}")
     if mismatches:
-        raise SystemExit("README exnum markers do not match results/execution_banking.json:\n" + "\n".join(mismatches))
+        raise SystemExit("exnum markers do not match results/execution_banking.json:\n" + "\n".join(mismatches))
 
 
 def main() -> None:

@@ -108,3 +108,19 @@ def test_repo_results_file_is_well_formed():
     assert doc["schema"] == "toolstrike.execution_banking.v1"
     assert doc["status"] == "not_run"
     check()
+
+
+def test_resume_line_markers_fill_and_check(tmp_path):
+    import shutil
+
+    import toolstrike.execution as ex
+
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "MANIFEST.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    shutil.copy(ROOT / "docs" / "RESUME_LINE.md", tmp_path / "docs" / "RESUME_LINE.md")
+    ex.build(root=tmp_path)  # writes results + fills markers
+    ex.check(root=tmp_path)  # must not raise
+    text = (tmp_path / "docs" / "RESUME_LINE.md").read_text(encoding="utf-8")
+    assert "<!--exnum:overall.asr-->TBD<!--/exnum-->" in text
+    assert "<!--exnum:status-->not_run<!--/exnum-->" in text
