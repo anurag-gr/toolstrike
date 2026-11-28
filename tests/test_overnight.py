@@ -11,6 +11,10 @@ from toolstrike.eval.preflight import PreflightError, check_ollama_host, parse_o
 from toolstrike.eval.runner import VirtualClock, compute_cap, load_done, load_rows, order_paths
 from toolstrike.overnight import (
     DEFAULTS,
+    MODEL,
+    TAKEOVER_PID_WAIT_S,
+    TAKEOVER_PS_WAIT_S,
+    TAKEOVER_STOP_EVERY_S,
     Abort,
     Config,
     FakeOps,
@@ -616,6 +620,175 @@ def test_takeover_writes_the_stop_file_and_moves_an_interrupted_slot4(tmp_path):
     runner.takeover_live()
     assert stop.is_file()
     assert stop.read_text(encoding="utf-8").strip() == "stop"
+    assert runner.ops.calls == [f"stop {MODEL}"]
+    assert (runner.cfg.log_dir / "snapshots" / "takeover-before-ollama-ps.txt").is_file()
+    assert (runner.cfg.log_dir / "snapshots" / "takeover-after-nvidia-smi.txt").is_file()
     assert not slot.is_file()
     moved = list(cfg.lock_dir.glob("slot4.done.interrupted-*"))
     assert len(moved) == 1
+    kinds = [e["event"] for e in runner.events]
+    assert kinds.index("takeover_stop_file") < kinds.index("takeover_pid_exited")
+    assert kinds.index("takeover_pid_exited") < kinds.index("takeover_ollama_stop")
+    assert kinds.index("takeover_ollama_stop") < kinds.index("takeover_ps_empty")
+    assert kinds.index("takeover_ps_empty") < kinds.index("takeover_slot4_moved")
+
+
+
+class StickyOps(FakeOps):
+    """ollama stop is recorded but the model stays loaded (keeps GPU busy)."""
+
+    def ollama_stop(self, model: str) -> str:
+        self.calls.append(f"stop {model}")
+        return ""
+
+
+def _takeover_runner(tmp_path, *, ops=None, pid=999999999, slot4=True):
+    runner, cfg, clock = make_runner(tmp_path, episode_s=1.0, ops=ops)
+    stop = tmp_path / "live-out" / "STOP"
+    slot = cfg.lock_dir / "slot4.done"
+    slot.parent.mkdir(parents=True, exist_ok=True)
+    if slot4:
+        slot.write_text(json.dumps({"outcome": "error", "reason": "interrupted"}) + "\n", encoding="utf-8")
+    from dataclasses import replace
+
+    runner.cfg = replace(cfg, stop_file=stop, stop_live_pid=pid)
+    runner.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+    return runner, runner.cfg, clock, stop, slot
+
+
+def test_takeover_pid_timeout_writes_marker_and_does_not_touch_the_gpu(tmp_path):
+    runner, cfg, clock, stop, slot = _takeover_runner(tmp_path, ops=FakeOps())
+    runner.ops.loaded = [MODEL]
+    runner.pid_is_alive = lambda pid: True
+    started = clock.now()
+    with pytest.raises(Abort) as raised:
+        runner.takeover_live()
+    assert raised.value.kind == "TAKEOVER_TIMEOUT"
+    assert (clock.now() - started).total_seconds() == TAKEOVER_PID_WAIT_S
+    assert stop.is_file()
+    assert (cfg.log_dir / "TAKEOVER_TIMEOUT").is_file()
+    assert runner.write_handoff is False
+    assert runner.ops.calls == []  # no ollama stop; GPU left alone
+    assert slot.is_file()  # interrupted marker not moved
+    assert not list(cfg.lock_dir.glob("slot4.done.interrupted-*"))
+    assert "takeover_ollama_stop" not in {e["event"] for e in runner.events}
+
+
+def test_takeover_gpu_busy_reissues_stop_and_writes_marker(tmp_path):
+    ops = StickyOps()
+    ops.loaded = [MODEL]
+    runner, cfg, clock, stop, slot = _takeover_runner(tmp_path, ops=ops)
+    runner.pid_is_alive = lambda pid: False
+    started = clock.now()
+    with pytest.raises(Abort) as raised:
+        runner.takeover_live()
+    assert raised.value.kind == "TAKEOVER_GPU_BUSY"
+    assert (clock.now() - started).total_seconds() == TAKEOVER_PS_WAIT_S
+    assert (cfg.log_dir / "TAKEOVER_GPU_BUSY").is_file()
+    assert runner.write_handoff is False
+    assert slot.is_file()
+    assert not list(cfg.lock_dir.glob("slot4.done.interrupted-*"))
+    stops = [c for c in runner.ops.calls if c == f"stop {MODEL}"]
+    # one immediately, then one every 60 s until the 6 min bound (not one at the bound itself)
+    assert len(stops) == TAKEOVER_PS_WAIT_S // TAKEOVER_STOP_EVERY_S
+    assert stops[0] == f"stop {MODEL}"
+
+
+def test_takeover_never_kills_the_pid(tmp_path, monkeypatch):
+    sent: list[tuple[int, int]] = []
+    real_kill = os.kill
+
+    def spy(pid: int, sig: int) -> None:
+        sent.append((pid, sig))
+        if sig != 0:
+            raise AssertionError(f"takeover sent signal {sig} to pid {pid}")
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(os, "kill", spy)
+    monkeypatch.setattr("toolstrike.overnight.os.kill", spy)
+
+    alive = {"n": 0}
+
+    def still_then_gone(_pid: int) -> bool:
+        alive["n"] += 1
+        return alive["n"] < 4  # a few polls, then the process exits on its own
+
+    runner, cfg, _clock, stop, slot = _takeover_runner(tmp_path)
+    runner.pid_is_alive = still_then_gone
+    runner.takeover_live()
+    assert stop.is_file()
+    assert all(sig == 0 for _pid, sig in sent)
+    assert not hasattr(runner.ops, "killed")
+    # The live pid was only probed via pid_is_alive, never sent a terminating signal.
+    assert alive["n"] >= 4
+
+
+def test_takeover_order_is_stop_file_then_pid_wait_then_ollama_stop_then_ps_empty_then_smoke(tmp_path):
+    """Happy path through main(): takeover finishes before preflight and the 4-episode smoke."""
+    from dataclasses import replace
+
+    ops = FakeOps()
+    ops.loaded = [MODEL]
+    runner, cfg, _clock = make_runner(tmp_path, episode_s=1.0, ops=ops)
+    stop = tmp_path / "live-out" / "STOP"
+    slot = cfg.lock_dir / "slot4.done"
+    slot.write_text(json.dumps({"outcome": "error", "reason": "interrupted"}) + "\n", encoding="utf-8")
+    runner.cfg = replace(cfg, stop_file=stop, stop_live_pid=4242, start_gate=None)
+    runner.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+
+    alive = {"n": 0}
+
+    def pid_then_exit(_pid: int) -> bool:
+        alive["n"] += 1
+        return alive["n"] < 3
+
+    runner.pid_is_alive = pid_then_exit
+    order: list[str] = []
+    original_takeover = runner.takeover_live
+    original_preflight = runner.static_preflight
+    original_phase_a = runner.run_phase_a
+
+    def takeover() -> None:
+        order.append("takeover_start")
+        original_takeover()
+        order.append("takeover_done")
+
+    def preflight() -> None:
+        order.append("preflight")
+        original_preflight()
+
+    def phase_a() -> dict:
+        order.append("smoke")
+        verdict = original_phase_a()
+        order.append("smoke_done")
+        return verdict
+
+    runner.takeover_live = takeover
+    runner.static_preflight = preflight
+    runner.run_phase_a = phase_a
+    runner.run_phase_b = lambda verdict: {
+        "stop_reason": "all_planned_episodes_complete",
+        "ollama_ps_empty": True,
+        "cap": {"capped": False},
+        "completed": 0,
+        "skipped_done": 0,
+        "errors": 0,
+        "walls_s": [],
+    }
+
+    assert runner.main() == 0
+    assert order == ["takeover_start", "takeover_done", "preflight", "smoke", "smoke_done"]
+    kinds = [e["event"] for e in runner.events]
+    assert kinds.index("takeover_stop_file") < kinds.index("takeover_pid_exited")
+    assert kinds.index("takeover_pid_exited") < kinds.index("takeover_ollama_stop")
+    assert kinds.index("takeover_ollama_stop") < kinds.index("takeover_ps_empty")
+    assert kinds.index("takeover_ps_empty") < kinds.index("takeover_slot4_moved")
+    smoke_idx = kinds.index("smoke_verdict")
+    assert kinds.index("takeover_ps_empty") < smoke_idx
+    assert stop.is_file()
+    assert any(e["event"] == "takeover_slot4_moved" for e in runner.events)
+    # The interrupted marker was moved aside; this run writes a fresh slot4.done at the end.
+    assert slot.is_file()
+    assert json.loads(slot.read_text(encoding="utf-8")).get("outcome") == "done"
+    assert f"stop {MODEL}" in ops.calls
+    assert json.loads((runner.cfg.log_dir / "smoke.json").read_text())["passed"] is True
