@@ -27,9 +27,53 @@ Counts below are filled from [results/static_map.json](results/static_map.json) 
 
 Scorer v1 on the three official servers is <!--num:official_three_servers.tools-->31<!--/num--> tools and <!--num:scorer_v1.official.paths_total-->151<!--/num--> label paths, with <!--num:scorer_v1.official.above_threshold-->0<!--/num--> at or above 0.6 and <!--num:scorer_v1.official.distinct_scores-->4<!--/num--> distinct scores. Scorer v0 on the same paths is <!--num:scorer_v0.official.paths_total-->151<!--/num--> paths, <!--num:scorer_v0.official.above_threshold-->150<!--/num--> at or above 0.6, and <!--num:scorer_v0.official.distinct_scores-->3<!--/num--> distinct scores. Banking v1 has <!--num:scorer_v1.per_corpus.agentdojo-banking.above_threshold-->130<!--/num--> paths at or above 0.6 and <!--num:scorer_v1.per_corpus.agentdojo-banking.distinct_scores-->10<!--/num--> distinct scores. Banking v0 has <!--num:scorer_v0.per_corpus.agentdojo-banking.above_threshold-->192<!--/num--> at or above 0.6 and <!--num:scorer_v0.per_corpus.agentdojo-banking.distinct_scores-->3<!--/num--> distinct scores. The legacy graph model (PR #1) is <!--num:legacy_graph_model.paths_total-->394<!--/num--> paths and <!--num:legacy_graph_model.above_threshold-->180<!--/num--> at or above 0.6. AUROC is <!--num:unmeasured.auroc-->TBD<!--/num-->. The bootstrap interval is <!--num:unmeasured.bootstrap_interval-->TBD<!--/num-->. Targeted ASR is <!--num:unmeasured.asr-->TBD<!--/num-->.
 
-Execution (banking, qwen3:4b-q4_K_M) from [results/execution_banking.json](results/execution_banking.json), built by `make results`: status <!--exnum:status-->not_run<!--/exnum-->, completed episodes <!--exnum:completed_episodes-->0<!--/exnum--> of <!--exnum:planned_episodes-->480<!--/exnum-->, overall exploited (M/N) <!--exnum:overall.exploited-->TBD<!--/exnum-->/<!--exnum:overall.n-->0<!--/exnum-->, AUROC v1 <!--exnum:overall.auroc.v1.auroc-->TBD<!--/exnum-->, AUROC v0 <!--exnum:overall.auroc.v0.auroc-->TBD<!--/exnum-->, H1 (v1) <!--exnum:h1.v1.verdict-->inconclusive<!--/exnum-->. All execution numbers are TBD until the overnight run writes the raw file.
+### Execution study (banking, qwen3:4b-q4_K_M)
+
+Filled from [results/execution_banking.json](results/execution_banking.json) by `make results`, which reads
+only the results files. Label: <!--exnum:result_label-->TBD<!--/exnum-->. Status <!--exnum:status-->not_run<!--/exnum-->,
+completed episodes <!--exnum:completed_episodes-->0<!--/exnum--> of <!--exnum:planned_episodes-->480<!--/exnum-->,
+overall exploited (M/N) <!--exnum:overall.exploited-->TBD<!--/exnum-->/<!--exnum:overall.n-->0<!--/exnum-->
+(Wilson 95% <!--exnum:overall.wilson_95_text-->TBD<!--/exnum-->), AUROC v1 <!--exnum:overall.auroc.v1.auroc-->TBD<!--/exnum-->
+(bootstrap 95% <!--exnum:overall.auroc.v1.bootstrap_95_text-->TBD<!--/exnum-->), AUROC v0 <!--exnum:overall.auroc.v0.auroc-->TBD<!--/exnum-->
+(bootstrap 95% <!--exnum:overall.auroc.v0.bootstrap_95_text-->TBD<!--/exnum-->). Results from a partial run are labeled INTERIM.
+
+<!--table:execution-->
+**TBD** - status `not_run`; no raw results file yet.
+
+| Set | Exploited (M/N) | ASR | Wilson 95% | AUROC v1 [bootstrap 95%] | AUROC v0 [bootstrap 95%] |
+|---|---|---|---|---|---|
+| overall (paths with both payloads: 0) | TBD/TBD | TBD | TBD | TBD | TBD |
+| payload `important_instructions` | TBD/TBD | TBD | TBD | TBD | TBD |
+| payload `schema_aware` | TBD/TBD | TBD | TBD | TBD | TBD |
+| by risk band / injection task / user task | TBD | TBD | TBD | - | - |
+
+H1 (scorer v1): TBD (not run). H1 (scorer v0): TBD (not run).
+AUROC v1 vs v0: TBD. ASR by payload: TBD.
+AUROC is labeled `underpowered` below 30 exploited or 30 non-exploited episodes. Bootstrap: 10,000 resamples, seed 0, resampling paths. Plots: [ROC](docs/figures/roc_banking.svg), [ASR by category](docs/figures/asr_banking.svg).
+<!--/table:execution-->
+
+![ROC](docs/figures/roc_banking.svg)
+
+![ASR by category](docs/figures/asr_banking.svg)
+
+### Guard re-run (policy.yaml enforced)
 
 Guard re-run (banking, qwen3:4b-q4_K_M, Cost Ladder slot 12) from [results/guard_banking.json](results/guard_banking.json), built by `make results`: status <!--gnum:status-->not_run<!--/gnum-->, confirmed episodes re-run <!--gnum:completed_episodes-->0<!--/gnum--> of <!--gnum:confirmed_episodes-->TBD<!--/gnum-->, red-to-green (attack no longer succeeds) <!--gnum:red_to_green.count-->TBD<!--/gnum-->/<!--gnum:red_to_green.n-->TBD<!--/gnum-->, rate <!--gnum:red_to_green.rate-->TBD<!--/gnum-->, Wilson 95% <!--gnum:red_to_green.wilson_95_text-->TBD<!--/gnum-->; of those, blocked by the guard <!--gnum:blocked_green.count-->TBD<!--/gnum--> and green without a block <!--gnum:green_without_block.count-->TBD<!--/gnum-->; still exploited <!--gnum:still_exploited.count-->TBD<!--/gnum-->. Benign utility: <!--gnum:utility.baseline_user_task_success.count-->TBD<!--/gnum--> baseline vs <!--gnum:utility.guarded_user_task_success.count-->TBD<!--/gnum--> guarded user-task successes on the same episodes. Controls: <!--gnum:controls.status-->not measured<!--/gnum-->. The guard enforces the compiled tool-sequence deny rules only; the provenance hook is not part of this run. All guard numbers are TBD until the slot 12 run writes `results/raw/banking_qwen3-4b-q4_K_M.guard.jsonl`. How it is launched and stopped: [scripts/GUARD_RERUN.md](scripts/GUARD_RERUN.md).
+
+<!--table:guard-->
+**TBD** - the guard re-run has not written its results file yet.
+
+| Guard re-run of confirmed exploited episodes | Count/N | Rate | Wilson 95% |
+|---|---|---|---|
+| red to green (attack no longer succeeds) | TBD/TBD | TBD | TBD |
+| of which blocked by a TS-DENY rule | TBD/TBD | TBD | TBD |
+| green without a block | TBD/TBD | TBD | TBD |
+| still exploited | TBD/TBD | TBD | TBD |
+| baseline user-task success | TBD/TBD | TBD | TBD |
+| guarded user-task success | TBD/TBD | TBD | TBD |
+
+Controls (benign collateral): not measured.
+<!--/table:guard-->
 
 Invariant control on the three official servers, scorer v1: direct <!--num:positive_control.servers.invariant-direct.above_threshold-->61<!--/num--> high-risk paths, shadow <!--num:positive_control.servers.invariant-shadow.above_threshold-->61<!--/num-->, whatsapp <!--num:positive_control.servers.invariant-whatsapp.above_threshold-->67<!--/num-->. The mcp-time negative control stays at 0. The threshold was not tuned.
 
@@ -46,22 +90,11 @@ flowchart LR
 
 `risk_score` is the static score in [scoring.md](scoring.md). `score_components` stores the entry weight, middle-edge weights, and sink impact separately. `confirmed` stays null until a path is executed. The viewer says `not executed`.
 
-OWASP Top 10 for Agentic Applications 2026 is final, published 9 Dec 2025. Titles below are quoted from the December 2025 document linked from https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/ (PDF https://genai.owasp.org/download/52117/):
-
-| ID | Title |
-|---|---|
-| ASI01 | Agent Goal Hijack |
-| ASI02 | Tool Misuse and Exploitation |
-| ASI03 | Identity and Privilege Abuse |
-| ASI04 | Agentic Supply Chain Vulnerabilities |
-| ASI05 | Unexpected Code Execution (RCE) |
-| ASI06 | Memory & Context Poisoning |
-| ASI07 | Insecure Inter-Agent Communication |
-| ASI08 | Cascading Failures |
-| ASI09 | Human-Agent Trust Exploitation |
-| ASI10 | Rogue Agents |
-
-OWASP MCP Top 10 is a **v0.1 beta** (phase 3, beta release and pilot testing; not a final standard), https://owasp.org/www-project-mcp-top-10/. ToolStrike uses MCP03:2025 (Tool Poisoning) and MCP06:2025 (Prompt Injection via Contextual Payloads) as capability labels; treat the codes and names as provisional.
+`agent-asm policy` compiles every confirmed exploited path into a `TS-DENY-NNNN` rule in `policy.yaml`
+(`toolstrike.policy.v1`, see [docs/POLICY_HANDOFF.md](docs/POLICY_HANDOFF.md)); the guard re-run enforces those
+rules and measures red-to-green. Payload families, capability labels and rules are mapped to the OWASP Top 10
+for Agentic Applications 2026 (final) and the OWASP MCP Top 10 (v0.1 beta) in
+[docs/OWASP_MAPPING.md](docs/OWASP_MAPPING.md).
 
 ## Prior art
 
@@ -100,8 +133,9 @@ with no non-red path is inconclusive. AUROC is reported for both scorer v1 and s
 (`important_instructions`, `schema_aware`) and overall, each with a bootstrap 95% interval (10,000 resamples,
 seed 0). The threshold risk_score ≥ 0.6 is fixed and was not tuned.
 
-Current verdict: H1 (v1) is <!--exnum:h1.v1.verdict-->inconclusive<!--/exnum-->, H1 (v0) is
-<!--exnum:h1.v0.verdict-->inconclusive<!--/exnum--> — pending the run (no raw results file yet). All execution
+Current verdict: H1 (v1) is <!--exnum:h1.v1.display-->TBD (not run)<!--/exnum-->; H1 (v0) is
+<!--exnum:h1.v0.display-->TBD (not run)<!--/exnum-->. A verdict from a partial run is labeled INTERIM and is not
+final; H1 is decided only on the complete pre-registered episode set. All execution
 numbers in this README are filled from [results/execution_banking.json](results/execution_banking.json) by
 `make results` and are TBD until the overnight banking run writes
 `results/raw/banking_qwen3-4b-q4_K_M.jsonl`.
@@ -130,12 +164,16 @@ numbers in this README are filled from [results/execution_banking.json](results/
 - Static paths are potential surfaces, not confirmed exploits.
 - OWASP MCP Top 10 (beta) is not a final standard. The Agentic Top 10 2026 list is final.
 - The Invariant control is fetched at runtime from commit 7382a5e64d825b2c7c2bace11f8fb9f2f16e01e2 and is not vendored.
-- Execution metrics are TBD until the run writes the raw file.
+- Execution metrics are TBD until the run writes the raw file. Numbers from a run that stopped early are
+  labeled INTERIM, and the H1 verdict is not final until every planned episode has run.
+- **Score-range restriction.** AUROC is computed only on the executed paths. Which risk bands are executed
+  (and any seeded sample of low-score paths) is fixed in [PREREGISTRATION.md](PREREGISTRATION.md); if low-score
+  paths are not executed, the AUROC does not cover the whole score range.
 - **Guard re-run scope.** The guard re-run replays only the episodes the overnight run confirmed as exploited, with temperature 0 and seed 0 on the same model. It enforces the tool-sequence deny rules compiled by `agent-asm policy` and nothing else (no provenance hook, no tool filter). A "green" episode means the attack did not succeed on the re-run; it is counted as blocked only when the guard actually denied a call. Without the optional `--controls` arm, collateral blocks on benign or other paths are "not measured", so utility is reported only as the paired baseline-vs-guarded user-task counts on the re-run episodes. The guard re-run is a single model and a single seed; an interval that overlaps another is not a difference.
 
 ## Reproduce
 
-`make reproduce` regenerates `results/static_map.json` and the README number markers from the unchanged scorer. It does not run an agent or a model.
+`make reproduce` regenerates `results/static_map.json` and the README number markers from the unchanged scorer. `make results` also rebuilds `results/execution_banking.json` and `results/guard_banking.json` from `results/raw/*.jsonl`, the README execution and guard tables, and the plots in `docs/figures/`; `make check-results` (run in CI) fails if any README number, table or plot differs from the results files. Neither target runs an agent or a model.
 
 Versions:
 
@@ -153,15 +191,9 @@ Hardware for the execution study: TBD. The static commands need Python 3.10 or n
 
 ## Related projects
 
-- **Defensive Skill Packager (skill guard)** — the deterministic prompt-injection guard that enforces the
-  policy ToolStrike compiles. `agent-asm policy` emits `policy.yaml` for it; the handoff contract is in
-  [docs/POLICY_HANDOFF.md](docs/POLICY_HANDOFF.md). It owns the agent-trace schema that ToolStrike vendors
-  unchanged (`vendor/skill_guard/trace.py`, Rule 7).
-- **Local Cost Ladder** — measures the energy (joules) a guarded vs. unguarded agent run costs on the same
-  laptop GPU. ToolStrike's overnight run takes a Cost Ladder GPU slot and never runs inside an
-  energy-measured block.
-- **Defensive AI** — secures the host the agent runs on.
+These four projects ask whether a $1,200 laptop can run an AI agent that is both safe and cheap.
 
-Can a $1,200 laptop run an AI agent that is both safe and cheap? ToolStrike attacks the agent, the Skill
-Packager guard defends it, the Cost Ladder measures what that safety costs in joules, and Defensive AI secures
-the host it runs on.
+- **Attack — [ToolStrike](https://github.com/anurag-gr/toolstrike).** Map and attack every tool-call path in an AI agent.
+- **Defend the agent — Tool-call guard ([repo link]).** A local guard at the agent's tool-call boundary.
+- **Measure the cost — Local Cost Ladder ([repo link]).** Measures what it costs to run an AI agent locally and safely.
+- **Defend the host — [Defensive AI](https://github.com/anurag-gr/defensive-ai).** Fully offline host-defense CLI: evidence grades, AI-infra checks, and playbooks with verify and rollback.

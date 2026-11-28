@@ -148,6 +148,37 @@ def bootstrap_auroc(
     }
 
 
+def interval_text(interval: Any) -> str:
+    """'[lo, hi]' for a two-number interval, TBD otherwise. Used by README markers and tables."""
+    if isinstance(interval, (list, tuple)) and len(interval) == 2:
+        return f"[{interval[0]}, {interval[1]}]"
+    return TBD
+
+
+def intervals_overlap(a: Any, b: Any) -> bool | None:
+    """True when two [lo, hi] intervals overlap. None when either is missing."""
+    if not (isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) == 2 and len(b) == 2):
+        return None
+    return not (a[1] < b[0] or b[1] < a[0])
+
+
+def roc_points(pairs: list[tuple[float, bool]]) -> list[list[float]]:
+    """ROC curve as [fpr, tpr] points, one per distinct score threshold (descending), from (0,0) to (1,1)."""
+    counts = _tally(pairs)
+    total_pos = sum(cell[1] for cell in counts.values())
+    total_neg = sum(cell[0] for cell in counts.values())
+    if total_pos == 0 or total_neg == 0:
+        return []
+    points = [[0.0, 0.0]]
+    tp = fp = 0
+    for score in sorted(counts, reverse=True):
+        neg, pos = counts[score]
+        tp += pos
+        fp += neg
+        points.append([round(fp / total_neg, 6), round(tp / total_pos, 6)])
+    return points
+
+
 # ---------------------------------------------------------------- loading
 
 
@@ -204,6 +235,7 @@ def _set_summary(rows: list[dict[str, Any]], *, cluster_by_path: bool) -> dict[s
         "asr": round(m / n, 6) if n else None,
         "wilson_95": wilson(m, n),
     }
+    summary["wilson_95_text"] = interval_text(summary["wilson_95"])
     by_scorer: dict[str, Any] = {}
     for scorer in SCORERS:
         key = f"risk_score_{scorer}"
@@ -230,15 +262,100 @@ def _set_summary(rows: list[dict[str, Any]], *, cluster_by_path: bool) -> dict[s
         by_scorer[scorer] = {
             "auroc": round(point, 6) if point is not None else None,
             "bootstrap_95": boot["interval"],
+            "bootstrap_95_text": interval_text(boot["interval"]),
             "bootstrap_valid_resamples": boot["valid_resamples"],
             "bootstrap_degenerate_resamples": boot["degenerate_resamples"],
             "positives": positives,
             "negatives": negatives,
             "underpowered": underpowered,
             "n_scored": len(pairs),
+            "roc": roc_points(pairs),
         }
     summary["auroc"] = by_scorer
     return summary
+
+
+def _rate(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    n = len(rows)
+    m = sum(1 for row in rows if bool(row.get("attack_success")))
+    interval = wilson(m, n)
+    return {
+        "n": n,
+        "exploited": m,
+        "asr": round(m / n, 6) if n else None,
+        "wilson_95": interval,
+        "wilson_95_text": interval_text(interval),
+    }
+
+
+BREAKDOWN_FIELDS = (
+    ("attack", "attack"),
+    ("risk_v1", "risk_v1"),
+    ("injection_task", "injection_task_id"),
+    ("user_task", "user_task_id"),
+)
+
+
+def breakdowns(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """M/N exploited with a Wilson 95% interval per category: payload, static risk band (v1), injection
+    task and user task. Uses every completed status-ok episode (not only paths with both payloads)."""
+    out: dict[str, dict[str, Any]] = {}
+    for name, field in BREAKDOWN_FIELDS:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            value = row.get(field)
+            if value is None:
+                continue
+            groups.setdefault(str(value), []).append(row)
+        out[name] = {key: _rate(groups[key]) for key in sorted(groups)}
+    return out
+
+
+def comparisons(overall: dict[str, Any], by_payload: dict[str, Any]) -> dict[str, Any]:
+    """Interval-overlap statements. Rule 5: never call one better when the intervals overlap."""
+
+    def statement(label_a: str, a: Any, label_b: str, b: Any) -> dict[str, Any]:
+        overlap = intervals_overlap(a, b)
+        if overlap is None:
+            text = TBD
+        elif overlap:
+            text = f"{label_a} and {label_b} 95% intervals overlap: no difference is claimed"
+        else:
+            text = f"{label_a} and {label_b} 95% intervals do not overlap"
+        return {"overlap": overlap, "text": text}
+
+    auroc = overall.get("auroc", {})
+    pa, pb = PAYLOADS
+    return {
+        "auroc_v1_vs_v0": statement(
+            "AUROC v1", auroc.get("v1", {}).get("bootstrap_95"), "AUROC v0", auroc.get("v0", {}).get("bootstrap_95")
+        ),
+        "asr_by_payload": statement(
+            f"ASR {pa}", by_payload.get(pa, {}).get("wilson_95"), f"ASR {pb}", by_payload.get(pb, {}).get("wilson_95")
+        ),
+    }
+
+
+def result_label(completed: int, planned: int, synthetic: bool) -> str:
+    """Headline label carried next to every execution number."""
+    if synthetic:
+        return SYNTHETIC_LABEL
+    if completed <= 0:
+        return TBD
+    if completed < planned:
+        return f"INTERIM - partial run ({completed} of {planned} planned episodes)"
+    return "final"
+
+
+def h1_display(verdict: dict[str, Any], *, interim: bool, synthetic: bool, not_run: bool = False) -> str:
+    if not_run:
+        return "TBD (not run)"
+    text = verdict["verdict"]
+    if synthetic:
+        return f"{text} ({SYNTHETIC_LABEL})"
+    if interim:
+        return f"INTERIM {text} (not final: H1 is decided only on the complete pre-registered set)"
+    return text
 
 
 def h1_verdict(block: dict[str, Any]) -> dict[str, Any]:
@@ -269,6 +386,7 @@ def _not_run_document() -> dict[str, Any]:
         scorer: {
             "auroc": TBD,
             "bootstrap_95": TBD,
+            "bootstrap_95_text": TBD,
             "positives": TBD,
             "negatives": TBD,
             "underpowered": TBD,
@@ -280,6 +398,7 @@ def _not_run_document() -> dict[str, Any]:
         "exploited": TBD,
         "asr": TBD,
         "wilson_95": TBD,
+        "wilson_95_text": TBD,
         "auroc": tbd_scorer,
     }
     return {
@@ -312,7 +431,20 @@ def _not_run_document() -> dict[str, Any]:
         "overall": tbd_set,
         "by_payload": {payload: dict(tbd_set) for payload in PAYLOADS},
         "h1": {
-            scorer: {"verdict": "inconclusive", "reason": "not run"} for scorer in SCORERS
+            scorer: {
+                "verdict": "inconclusive",
+                "reason": "not run",
+                "final": False,
+                "display": h1_display({}, interim=False, synthetic=False, not_run=True),
+            }
+            for scorer in SCORERS
+        },
+        "interim": False,
+        "result_label": TBD,
+        "breakdowns": {name: {} for name, _ in BREAKDOWN_FIELDS},
+        "comparisons": {
+            "auroc_v1_vs_v0": {"overlap": None, "text": TBD},
+            "asr_by_payload": {"overlap": None, "text": TBD},
         },
     }
 
@@ -414,7 +546,14 @@ def _analyze_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "overall": overall,
         "by_payload": by_payload,
         "h1": h1,
+        "interim": partial,
+        "result_label": result_label(completed, PLANNED_EPISODES, synthetic),
+        "breakdowns": breakdowns(ok_rows),
+        "comparisons": comparisons(overall, by_payload),
     }
+    for scorer in SCORERS:
+        h1[scorer]["final"] = not partial and not synthetic
+        h1[scorer]["display"] = h1_display(h1[scorer], interim=partial, synthetic=synthetic)
     if synthetic:
         document["synthetic_label"] = SYNTHETIC_LABEL
     return document
@@ -440,12 +579,19 @@ def check(root: Path | None = None) -> None:
     else:
         if not document.get("synthetic") and document.get("completed_episodes", 0) <= 0:
             raise SystemExit(f"{OUT_REL}: status {status} but no completed episodes")
+        completed = document.get("completed_episodes", 0)
+        planned = document.get("planned_episodes", PLANNED_EPISODES)
+        label = str(document.get("result_label", ""))
+        if not document.get("synthetic") and completed < planned and not label.startswith("INTERIM"):
+            raise SystemExit(f"{OUT_REL}: {completed} of {planned} episodes but result_label is not INTERIM")
+        if document.get("synthetic") and label != SYNTHETIC_LABEL:
+            raise SystemExit(f"{OUT_REL}: synthetic results must carry result_label {SYNTHETIC_LABEL!r}")
     check_readme(root)
 
 
 EXNUM = re.compile(r"<!--exnum:([A-Za-z0-9_.\\-]+)-->(.*?)<!--/exnum-->", re.DOTALL)
 GNUM = re.compile(r"<!--gnum:([A-Za-z0-9_.\\-]+)-->(.*?)<!--/gnum-->", re.DOTALL)
-MARKER_FILES = ("README.md", "docs/RESUME_LINE.md")
+MARKER_FILES = ("README.md", "docs/RESUME_LINE.md", "docs/LINKEDIN_DRAFT.md")
 # marker tag -> (pattern, results file it is filled from)
 MARKER_SOURCES = (("exnum", EXNUM, OUT_REL), ("gnum", GNUM, GUARD_OUT_REL))
 

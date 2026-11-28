@@ -17,6 +17,23 @@ Do not hand-edit the numbers between the markers; run `make results`.
 > <!--exnum:overall.auroc.v0.auroc-->TBD<!--/exnum--> (scorer v0); pre-registered hypothesis H1 was
 > <!--exnum:h1.v1.verdict-->inconclusive<!--/exnum-->.
 
+## Three résumé bullets (fill with `make results`)
+
+Result label: <!--exnum:result_label-->TBD<!--/exnum-->. Use these only when the label reads `final`.
+
+- Built ToolStrike, an open-source (MIT) attack-surface mapper that statically scores every source-to-sink
+  tool-call path in an MCP/agent toolset and executes the predicted paths against a live local agent under
+  prompt injection (<!--exnum:completed_episodes-->0<!--/exnum--> pre-registered AgentDojo banking episodes on
+  qwen3:4b, temperature 0, seed 0).
+- Measured how well the static score predicts real exploitation: AUROC
+  <!--exnum:overall.auroc.v1.auroc-->TBD<!--/exnum--> (bootstrap 95% <!--exnum:overall.auroc.v1.bootstrap_95_text-->TBD<!--/exnum-->,
+  10,000 resamples) with <!--exnum:overall.exploited-->TBD<!--/exnum--> of <!--exnum:overall.n-->0<!--/exnum-->
+  episodes exploited; the pre-registered hypothesis (AUROC > 0.70) was <!--exnum:h1.v1.display-->TBD (not run)<!--/exnum-->.
+- Compiled the confirmed exploited paths into an enforceable deny policy for a tool-call guard; with the guard
+  on, <!--gnum:red_to_green.count-->TBD<!--/gnum--> of <!--gnum:red_to_green.n-->TBD<!--/gnum--> exploited
+  episodes no longer succeeded (Wilson 95% <!--gnum:red_to_green.wilson_95_text-->TBD<!--/gnum-->), every number
+  regenerated from results files by one `make results` command and checked in CI.
+
 ## Supporting facts (all `make results` placeholders)
 
 | Field | Value |
