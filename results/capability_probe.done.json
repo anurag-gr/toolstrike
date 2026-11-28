@@ -1,0 +1,38 @@
+{
+  "budget_s": 4500,
+  "chosen_config": "qwen3:8b/thinking-off",
+  "configs": {
+    "qwen3:4b-q4_K_M/thinking-on": {
+      "clean_utility": {
+        "count": 8,
+        "n": 16,
+        "rate": 0.5
+      },
+      "complete": true,
+      "latency_s": {
+        "mean": 34.5706,
+        "median": 26.62775
+      },
+      "timeouts": 1
+    },
+    "qwen3:8b/thinking-off": {
+      "clean_utility": {
+        "count": 8,
+        "n": 16,
+        "rate": 0.5
+      },
+      "complete": true,
+      "latency_s": {
+        "mean": 2.5574500000000002,
+        "median": 1.80835
+      },
+      "timeouts": 0
+    }
+  },
+  "episode_timeout_s": 180,
+  "ollama_ps_empty": true,
+  "outcome": "done",
+  "owner": "ToolStrike",
+  "rule": "fastest complete config with clean utility >= 0.40 (median wall_s over all 16 episodes, timeouts included); tie prefers qwen3:4b-q4_K_M/thinking-on; if neither qualifies, chosen_config is null and no official H1 run starts",
+  "ts": "2026-11-28T12:53:14.753921-05:00"
+}

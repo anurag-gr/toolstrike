@@ -8,15 +8,16 @@
 #
 # Anything else is passed through to `python -m toolstrike.guard_rerun` (for example --controls 20).
 # The Python process refuses to start a second copy (toolstrike-guard-rerun.pid), waits for
-# %USERPROFILE%\gpu-lock\slot12a.done, an absent gpu.lock (retries politely if #12b holds it), an empty
-# `ollama ps` and the overnight results file (default
-# %USERPROFILE%\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl)
+# %USERPROFILE%\gpu-lock\slot13.done, an absent gpu.lock (retries politely if #12b holds it), an empty
+# `ollama ps`, the optional -AllowDisplayProcs compute-apps allowlist, and the overnight results file (default
+# %USERPROFILE%\toolstrike-eval-8b\results\raw\banking_qwen3-8b.nothink.jsonl)
 # from Sun 6:00 AM, copies that file into this checkout (never modifying the source), gives up at Mon 5:00 AM
 # (writes slot12t.done "skipped"), and always writes slot12t.done on the way out.
 # See scripts\GUARD_RERUN.md.
 param(
   [switch]$DryRun,
   [switch]$Detach,
+  [switch]$AllowDisplayProcs,
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$Extra
 )
@@ -38,6 +39,7 @@ $env:PYTHONIOENCODING = "utf-8"
 
 $argList = @("-m", "toolstrike.guard_rerun")
 if ($DryRun) { $argList += "--dry-run" }
+if ($AllowDisplayProcs) { $argList += "--allow-display-procs" }
 if ($Extra) { $argList += $Extra }
 
 Set-Location $Repo

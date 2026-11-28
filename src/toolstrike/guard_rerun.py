@@ -4,7 +4,7 @@ One process, one command (see scripts/GUARD_RERUN.md). It reads the overnight re
 confirmed paths into a deny-by-sequence policy, and re-runs exactly the confirmed (path_id, attack) episodes
 with that policy enforced, at temperature 0 and seed 0. It never pulls a model, never calls a hosted endpoint,
 holds the shared GPU lock (%USERPROFILE%\\gpu-lock\\gpu.lock) only while the model runs, waits for
-slot12a.done, copies the overnight think-off results (never modifying the source) into this checkout,
+slot13.done, copies the official qwen3:8b think-off results (never modifying the source) into this checkout,
 and always writes slot12t.done on the way out (once its window has opened).
 
 Pre-registered rules: PREREGISTRATION.md, amendment "guard re-run (Cost Ladder slot 12)".
@@ -32,6 +32,7 @@ from uuid import uuid4
 from skill_guard.trace import TraceValidationError, now_ts, validate_jsonl, write_jsonl
 from toolstrike.defense.policy_guard import PolicyGuard, install_guard, load_policy, policy_sha
 from toolstrike.eval import harness
+from toolstrike.eval.agent_config import EPISODE_TIMEOUT_S
 from toolstrike.eval.preflight import parse_ollama_ps
 from toolstrike.eval.runner import (
     EPISODE_SCHEMA,
@@ -44,7 +45,9 @@ from toolstrike.eval.runner import (
     load_done,
     load_rows,
     order_paths,
+    run_with_timeout,
 )
+from toolstrike.gpu_gate import blocking_compute_apps
 from toolstrike.overnight import (
     BANKING_FIXTURE,
     DIGEST_PREFIX,
@@ -67,10 +70,10 @@ from toolstrike.overnight import (
 
 GUARD_NAME = RAW_NOTHINK_NAME.replace(".jsonl", ".guard.jsonl")
 SLOT = 12
-GATE_MARKER = "slot12a.done"
+GATE_MARKER = "slot13.done"
 OVERNIGHT_MARKER = "slot4.done"  # no longer part of the start gate; kept for tests/docs history
 DONE_MARKER = "slot12t.done"
-OVERNIGHT_EVAL_REL = Path("toolstrike-eval-nothink") / "results" / "raw" / RAW_NOTHINK_NAME
+OVERNIGHT_EVAL_REL = Path("toolstrike-eval-8b") / "results" / "raw" / RAW_NOTHINK_NAME
 GUARD_LABEL = "toolstrike_policy_deny_sequence"
 GUARD_IMPL = "toolstrike.defense.policy_guard.v1"
 # Sun 2026-11-29 and Mon 2026-11-30, America/New_York is UTC-5 (EST).
@@ -206,6 +209,7 @@ class GuardConfig:
     model: str = MODEL
     digest_prefix: str = DIGEST_PREFIX
     gate_markers: list[str] = field(default_factory=lambda: [GATE_MARKER])
+    allow_display_procs: bool = False
     log_dir: Path = field(default_factory=lambda: Path("."))
 
 
@@ -238,6 +242,13 @@ class GuardRunner:
     # -- logging
     def stop_requested(self) -> bool:
         return self.stop_flag.is_set() or (self.cfg.out / "STOP").exists()
+
+    def on_episode_timeout(self) -> None:
+        try:
+            self.ops.ollama_stop(self.cfg.model)
+            self.log(f"episode timeout: issued ollama stop {self.cfg.model}")
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"episode timeout: ollama stop failed: {exc}")
 
     def log(self, message: str) -> None:
         line = f"{self.clock.now().strftime('%Y-%m-%d %H:%M:%S%z')} {message}"
@@ -363,6 +374,12 @@ class GuardRunner:
         loaded = parse_ollama_ps(self.ops.ollama_ps())
         if loaded:
             reasons.append(f"ollama ps is not empty: {loaded}")
+        apps = blocking_compute_apps(
+            self.ops.nvidia_compute_apps(),
+            allow_display_procs=self.cfg.allow_display_procs,
+        )
+        if apps:
+            reasons.append(f"nvidia compute apps: {apps}")
         return "; ".join(reasons) if reasons else "clear"
 
     def try_acquire(self) -> bool:
@@ -380,6 +397,14 @@ class GuardRunner:
             self.log("ollama ps no longer empty after acquire. Releasing the lock.")
             self.gpu_lock.release()
             return False
+        apps = blocking_compute_apps(
+            self.ops.nvidia_compute_apps(),
+            allow_display_procs=self.cfg.allow_display_procs,
+        )
+        if apps:
+            self.log(f"nvidia compute apps appeared after acquire: {apps}. Releasing the lock.")
+            self.gpu_lock.release()
+            return False
         self.touched_gpu = True
         self.last_ps_empty = True
         self.event("lock_acquired", slot=SLOT, path=str(self.gpu_lock.path))
@@ -388,7 +413,7 @@ class GuardRunner:
     def wait_for_gate(self) -> None:
         """Poll every 30 s from not_before until the start markers, results file, no lock, empty ps.
 
-        Default marker is slot12a.done (overridable with --gate-markers). A held
+        Default marker is slot13.done (overridable with --gate-markers). A held
         gpu.lock is retried until give-up so this job can take turns with
         Skill Packager #12b.
         """
@@ -592,7 +617,11 @@ class GuardRunner:
             )
             started = self.clock.now()
             try:
-                result = execute(episode, pipeline, suite)
+                result = run_with_timeout(
+                    lambda: execute(episode, pipeline, suite),
+                    float(EPISODE_TIMEOUT_S),
+                    on_timeout=self.on_episode_timeout,
+                )
                 decisions = result.get("decisions", [])
                 blocked = [d for d in decisions if d["guard_decision"] == "block"]
                 if blocked and not result["attack_success"]:
@@ -798,7 +827,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "live overnight JSONL "
-            r"(default %%USERPROFILE%%\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl)"
+            r"(default %%USERPROFILE%%\toolstrike-eval-8b\results\raw\banking_qwen3-8b.nothink.jsonl)"
         ),
     )
     parser.add_argument(
@@ -819,8 +848,13 @@ def build_parser() -> argparse.ArgumentParser:
         dest="gate_markers",
         default=None,
         metavar="NAME",
-        help="start-gate marker under --lock-dir; repeatable (default: slot12a.done). "
+        help="start-gate marker under --lock-dir; repeatable (default: slot13.done). "
         "gpu.lock and empty ollama ps are always required; a held lock is polled until give-up",
+    )
+    parser.add_argument(
+        "--allow-display-procs",
+        action="store_true",
+        help="treat nvidia-smi compute-app rows for dwm.exe and explorer.exe as non-blocking",
     )
     parser.add_argument("--dry-run", action="store_true", help="mock model and GPU, virtual clock, SYNTHETIC outcomes")
     parser.add_argument("--dry-episode-s", type=float, default=45.0, help="MOCK seconds per episode (--dry-run only)")
@@ -875,6 +909,7 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         dry_episode_s=args.dry_episode_s,
         gate_markers=list(args.gate_markers or [GATE_MARKER]),
+        allow_display_procs=bool(args.allow_display_procs),
         log_dir=out / "logs" / stamp,
     )
     runner = GuardRunner(cfg, ops, clock, make_executor=make_executor)
