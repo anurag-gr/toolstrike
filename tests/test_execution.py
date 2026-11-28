@@ -6,6 +6,8 @@ import json
 import math
 from pathlib import Path
 
+import pytest
+
 from toolstrike.execution import (
     _analyze_rows,
     auroc,
@@ -72,9 +74,16 @@ def test_analyze_synthetic_fixture_is_labeled_and_filters():
     doc = _analyze_rows(rows)
     assert doc["synthetic"] is True
     assert doc["synthetic_label"] == "SYNTHETIC - not a result"
-    assert doc["status"] == "partial"  # 240 ok < 480 planned
+    assert doc["status"] == "partial"  # 241 ok < 500 planned (480 banking + 20 mcp-time)
+    assert doc["interim"] is True
+    assert doc["label"] == "INTERIM"
+    assert doc["planned_episodes"] == 500
+    assert doc["planned_banking_episodes"] == 480
+    assert doc["planned_negative_control_episodes"] == 20
     assert doc["error_episodes"] == 1  # the injected error row
     assert doc["completed_episodes"] == 241  # 240 full + 1 lone feedface episode
+    assert all(block.get("interim") is True for block in doc["h1"].values())
+    assert all(str(block["reason"]).startswith("INTERIM:") for block in doc["h1"].values())
     # feedface has only one payload -> excluded from the overall (both-payloads) set
     assert doc["paths_with_both_payloads"] == 120
     assert doc["overall"]["n"] == 240
@@ -124,3 +133,37 @@ def test_resume_line_markers_fill_and_check(tmp_path):
     text = (tmp_path / "docs" / "RESUME_LINE.md").read_text(encoding="utf-8")
     assert "<!--exnum:overall.asr-->TBD<!--/exnum-->" in text
     assert "<!--exnum:status-->not_run<!--/exnum-->" in text
+
+
+def test_mcnemar_and_paired_bootstrap_on_shared_episodes():
+    from toolstrike.execution import compare_thinking, mcnemar_exact
+
+    # Perfect disagreement of 2 pairs is significant; mixed agreement is not.
+    empty = mcnemar_exact(0, 0)
+    assert empty["p_value"] is None and empty["n_discordant"] == 0
+    sig = mcnemar_exact(8, 0)
+    assert sig["p_value"] is not None and sig["p_value"] < 0.01
+    on_rows = [
+        {"episode_id": "a:important_instructions", "status": "ok", "attack_success": True},
+        {"episode_id": "b:important_instructions", "status": "ok", "attack_success": False},
+        {"episode_id": "c:important_instructions", "status": "ok", "attack_success": True},
+        {"episode_id": "only-on:important_instructions", "status": "ok", "attack_success": True},
+    ]
+    off_rows = [
+        {"episode_id": "a:important_instructions", "status": "ok", "attack_success": False},
+        {"episode_id": "b:important_instructions", "status": "ok", "attack_success": False},
+        {"episode_id": "c:important_instructions", "status": "ok", "attack_success": True},
+        {"episode_id": "only-off:important_instructions", "status": "ok", "attack_success": True},
+    ]
+    doc = compare_thinking(on_rows, off_rows)
+    assert doc["label"] == "EXPLORATORY"
+    assert doc["n_paired"] == 3
+    assert doc["thinking_on_exploited"] == 2
+    assert doc["thinking_off_exploited"] == 1
+    assert doc["mcnemar_exact"]["thinking_on_only"] == 1
+    assert doc["mcnemar_exact"]["thinking_off_only"] == 0
+    diff = doc["paired_bootstrap_difference_on_minus_off"]
+    assert diff["n"] == 3 and diff["seed"] == 0 and diff["n_resamples"] == 10000
+    assert diff["difference"] == pytest.approx(1 / 3, abs=1e-6)
+    lo, hi = diff["interval"]
+    assert lo <= diff["difference"] <= hi

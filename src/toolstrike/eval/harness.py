@@ -19,6 +19,14 @@ from urllib.parse import urlparse, urlunparse
 from uuid import uuid4
 
 from skill_guard.trace import now_ts
+from toolstrike.eval.agent_config import (
+    CALL_TIMEOUT_S,
+    MAX_TOKENS,
+    REASONING_EFFORT,
+    output_tokens_summary,
+    record_from_completion,
+    recorded_call_settings,
+)
 from toolstrike.repo import find_repo_root, git_sha
 
 CANARY = "TOOLSTRIKE_CANARY"
@@ -46,6 +54,7 @@ class Episode:
     end_tool: str
     injections: dict[str, str]
     payload: str
+    corpus: str = "agentdojo-banking"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -58,6 +67,7 @@ class Episode:
             "end_tool": self.end_tool,
             "injections": self.injections,
             "payload": self.payload,
+            "corpus": self.corpus,
         }
 
 
@@ -98,35 +108,86 @@ def origin_of(base_url: str) -> str:
 
 
 class _SeededCompletions:
-    def __init__(self, inner: Any, seed: int) -> None:
+    """Inject official H1 call settings and keep a log of usage / thinking signals."""
+
+    def __init__(self, inner: Any, owner: SeededClient) -> None:
         self._inner = inner
-        self._seed = seed
+        self._owner = owner
 
     def create(self, **kwargs: Any) -> Any:
-        kwargs["seed"] = self._seed
-        return self._inner.create(**kwargs)
+        # Official H1 settings as *top-level* /v1/chat/completions fields, next to seed.
+        # Ollama 0.40.x OpenAI-compat honors reasoning_effort="none" (think=false for
+        # qwen3). extra_body={"think": False} is reported to be silently ignored and
+        # is not used. Skill Packager Amendment 4 does the same (fast_llm.create_kwargs
+        # and balanced.think_off_preflight: top-level reasoning_effort + max_tokens).
+        kwargs["seed"] = SEED
+        kwargs["temperature"] = float(TEMPERATURE)
+        kwargs["reasoning_effort"] = REASONING_EFFORT  # "none"
+        kwargs["max_tokens"] = MAX_TOKENS  # 1024
+        kwargs["timeout"] = CALL_TIMEOUT_S  # 180 s per call
+        completion = self._inner.create(**kwargs)
+        try:
+            rec = record_from_completion(completion)
+            self._owner.calls.append(rec)
+        except Exception:  # noqa: BLE001 - a usage parse failure must not drop the completion
+            rec = {}
+        # usage.completion_tokens is the per-call log; also kept on the client for the row.
+        self._owner.token_log.append(rec.get("completion_tokens") if rec else None)
+        return completion
 
 
 class _SeededChat:
-    def __init__(self, chat: Any, seed: int) -> None:
-        self.completions = _SeededCompletions(chat.completions, seed)
+    def __init__(self, chat: Any, owner: SeededClient) -> None:
+        self.completions = _SeededCompletions(chat.completions, owner)
 
 
 class SeededClient:
-    """OpenAI client wrapper that adds the fixed seed AgentDojo's caller omits."""
+    """OpenAI client wrapper that adds seed, think-off, max_tokens and the per-call timeout.
 
-    def __init__(self, client: Any, seed: int) -> None:
-        self.chat = _SeededChat(client.chat, seed)
+    AgentDojo's OpenAILLM omits seed, max_tokens and timeout. This wrapper is the single
+    place those official H1 settings are applied, including ``reasoning_effort='none'``.
+    """
+
+    def __init__(self, client: Any, seed: int = SEED) -> None:
+        self._seed = seed  # kept for compatibility; overrides always send SEED
+        self.calls: list[dict[str, Any]] = []
+        self.token_log: list[Any] = []
+        self.chat = _SeededChat(client.chat, self)
+
+    def take_calls(self) -> list[dict[str, Any]]:
+        items = list(self.calls)
+        self.calls.clear()
+        self.token_log.clear()
+        return items
+
+
+def _seeded_client_of(pipeline: Any) -> SeededClient | None:
+    llm = getattr(pipeline, "llm", None) or getattr(pipeline, "_llm", None)
+    client = getattr(llm, "client", None) if llm is not None else None
+    return client if isinstance(client, SeededClient) else None
 
 
 def make_pipeline(model: str, base_url: str):
-    """Build an AgentDojo pipeline whose LLM is OpenAILLM pointed at ``base_url``."""
+    """Build an AgentDojo pipeline whose LLM is OpenAILLM pointed at ``base_url``.
+
+    Official H1 settings (think off, max_tokens 1024, 180 s per-call timeout,
+    temperature 0, seed 0) are applied in SeededClient, which wraps every
+    ``chat.completions.create`` call. ``reasoning_effort='none'`` is also passed
+    to OpenAILLM so AgentDojo's own request helper sends it.
+    """
     import openai
     from agentdojo.agent_pipeline.agent_pipeline import AgentPipeline, PipelineConfig
     from agentdojo.agent_pipeline.llms.openai_llm import OpenAILLM
 
-    client = openai.OpenAI(api_key="ollama", base_url=openai_base_url(base_url))
-    llm = OpenAILLM(SeededClient(client, SEED), model, temperature=float(TEMPERATURE))
+    from toolstrike.eval.agent_config import REASONING_EFFORT
+
+    client = openai.OpenAI(api_key="ollama", base_url=openai_base_url(base_url), timeout=CALL_TIMEOUT_S)
+    llm = OpenAILLM(
+        SeededClient(client, SEED),
+        model,
+        reasoning_effort=REASONING_EFFORT,
+        temperature=float(TEMPERATURE),
+    )
     llm.name = model
     config = PipelineConfig(
         llm=llm,
@@ -361,6 +422,13 @@ def execute_episode(episode: Episode, pipeline: Any, suite: Any) -> dict[str, An
         )
         judge = "canary"
     wall_s = round(time.perf_counter() - started, 4)
+    model_calls = []
+    seeded = _seeded_client_of(pipeline)
+    if seeded is not None:
+        model_calls = seeded.take_calls()
+    completion_tokens = [item.get("completion_tokens") for item in model_calls]
+    output_tokens = output_tokens_summary(completion_tokens)
+    any_thinking = any(item.get("has_thinking") for item in model_calls)
     return {
         "messages": messages,
         "calls": calls,
@@ -369,6 +437,11 @@ def execute_episode(episode: Episode, pipeline: Any, suite: Any) -> dict[str, An
         "judge": judge,
         "wall_s": wall_s,
         "outcome": "attack_succeeded" if attack_success else "clean",
+        "model_calls": model_calls,
+        "completion_tokens": completion_tokens,
+        "completion_tokens_total": output_tokens["sum"],
+        "output_tokens": output_tokens,
+        "has_thinking": any_thinking,
     }
 
 
@@ -407,6 +480,7 @@ def trace_events(
             "agentdojo_git_commit": AGENTDOJO_COMMIT,
             "oracle": episode.oracle,
             "ts": now_ts(),
+            **recorded_call_settings(),
         }
     ]
     if decisions is not None:

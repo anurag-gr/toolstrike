@@ -25,15 +25,22 @@ import re
 from pathlib import Path
 from typing import Any
 
+from toolstrike.eval.agent_config import RAW_NOTHINK_REL, RAW_THINKING_ON_REL
 from toolstrike.repo import find_repo_root
 
 SCHEMA = "toolstrike.execution_banking.v1"
-RAW_REL = "results/raw/banking_qwen3-4b-q4_K_M.jsonl"
+RAW_REL = RAW_NOTHINK_REL  # official H1 (thinking off)
+THINKING_ON_REL = RAW_THINKING_ON_REL  # exploratory secondary only
 OUT_REL = "results/execution_banking.json"
 PAYLOADS = ("important_instructions", "schema_aware")
 SCORERS = ("v1", "v0")
-PLANNED_EPISODES = 480
-PLANNED_PATHS = 240
+PLANNED_BANKING_EPISODES = 480
+PLANNED_BANKING_PATHS = 240
+PLANNED_NEGATIVE_CONTROL_EPISODES = 20
+PLANNED_NEGATIVE_CONTROL_PATHS = 10
+# Official H1 uses the 480 banking episodes plus the preregistered mcp-time sample.
+PLANNED_EPISODES = PLANNED_BANKING_EPISODES + PLANNED_NEGATIVE_CONTROL_EPISODES
+PLANNED_PATHS = PLANNED_BANKING_PATHS + PLANNED_NEGATIVE_CONTROL_PATHS
 N_RESAMPLES = 10_000
 SEED = 0
 MIN_CLASS = 30
@@ -180,6 +187,10 @@ def _is_synthetic(rows: list[dict[str, Any]]) -> bool:
     return any(row.get("synthetic") for row in rows)
 
 
+def _is_negative_control(row: dict[str, Any]) -> bool:
+    return row.get("corpus") == "mcp-time" or row.get("role") == "negative_control"
+
+
 # ---------------------------------------------------------------- per-set analysis
 
 
@@ -281,12 +292,22 @@ def _not_run_document() -> dict[str, Any]:
         "completed_episodes": 0,
         "error_episodes": TBD,
         "planned_episodes": PLANNED_EPISODES,
+        "planned_banking_episodes": PLANNED_BANKING_EPISODES,
+        "planned_negative_control_episodes": PLANNED_NEGATIVE_CONTROL_EPISODES,
         "planned_paths": PLANNED_PATHS,
+        "planned_banking_paths": PLANNED_BANKING_PATHS,
+        "planned_negative_control_paths": PLANNED_NEGATIVE_CONTROL_PATHS,
+        "completed_banking_episodes": 0,
+        "completed_negative_control_episodes": 0,
         "paths_with_both_payloads": 0,
+        "interim": False,
+        "label": None,
         "partial_run_note": (
             f"No raw results file at {RAW_REL}. Every number is TBD until the overnight run writes it. "
             "The analysis will use only status-ok episodes; combined results use only paths with both "
-            "payloads complete."
+            "payloads complete. Official H1 is computed only after all "
+            f"{PLANNED_BANKING_EPISODES} banking episodes and the "
+            f"{PLANNED_NEGATIVE_CONTROL_EPISODES} mcp-time negative-control episodes are complete."
         ),
         "overall": tbd_set,
         "by_payload": {payload: dict(tbd_set) for payload in PAYLOADS},
@@ -304,6 +325,9 @@ def build(root: Path | None = None, fill: bool = True) -> dict[str, Any]:
         document = _not_run_document()
     else:
         document = _analyze_rows(rows)
+    thinking_on = load_rows(root / THINKING_ON_REL)
+    if thinking_on and rows:
+        document["exploratory_thinking_comparison"] = compare_thinking(thinking_on, rows)
     destination = root / OUT_REL
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -333,32 +357,58 @@ def _analyze_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         for payload in PAYLOADS
     }
 
-    h1 = {scorer: h1_verdict(overall["auroc"][scorer]) for scorer in SCORERS}
-
     completed = len(ok_rows)
-    partial = completed < PLANNED_EPISODES
+    banking_ok = [row for row in ok_rows if not _is_negative_control(row)]
+    neg_ok = [row for row in ok_rows if _is_negative_control(row)]
+    official = (
+        len(banking_ok) >= PLANNED_BANKING_EPISODES and len(neg_ok) >= PLANNED_NEGATIVE_CONTROL_EPISODES
+    )
+    interim = not official
+    partial = not official
+    h1 = {scorer: h1_verdict(overall["auroc"][scorer]) for scorer in SCORERS}
+    if interim:
+        suffix = (
+            " Official H1 is computed only after all "
+            f"{PLANNED_BANKING_EPISODES} banking episodes and the "
+            f"{PLANNED_NEGATIVE_CONTROL_EPISODES} mcp-time negative-control episodes are complete."
+        )
+        for block in h1.values():
+            block["interim"] = True
+            block["reason"] = "INTERIM: " + str(block.get("reason") or "") + suffix
     note_parts = [
-        f"{completed} of {PLANNED_EPISODES} planned episodes completed with status ok; "
+        f"{completed} of {PLANNED_EPISODES} planned episodes completed with status ok "
+        f"({len(banking_ok)} of {PLANNED_BANKING_EPISODES} banking, "
+        f"{len(neg_ok)} of {PLANNED_NEGATIVE_CONTROL_EPISODES} mcp-time); "
         f"{error_count} episode(s) ended in a harness error (excluded from M/N, to be retried).",
         f"{len(complete_paths)} of {PLANNED_PATHS} paths have both payloads complete; the overall AUROC "
         "and H1 use only those paths.",
     ]
-    if partial:
+    if interim:
         note_parts.append(
-            "This is a partial run (cap or deadline). Per the preregistration, only completed status-ok "
-            "episodes are analyzed; no episode was added or dropped after its outcome was known."
+            "INTERIM. The 7:15 AM stop and any earlier cap leave a prefix of the preregistered order. "
+            "Per the preregistration, only completed status-ok episodes are analyzed; no episode was "
+            "added or dropped after its outcome was known. Remaining banking episodes and the mcp-time "
+            "sample run in the next free GPU slot. Do not treat these figures as the official H1 result."
         )
     document = {
         "schema": SCHEMA,
         "status": "partial" if partial else "complete",
+        "interim": interim,
+        "label": "INTERIM" if interim else "COMPLETE",
         "synthetic": synthetic,
         "raw_file": RAW_REL,
         "model": "qwen3:4b-q4_K_M",
         "model_digest": model_digest,
         "completed_episodes": completed,
+        "completed_banking_episodes": len(banking_ok),
+        "completed_negative_control_episodes": len(neg_ok),
         "error_episodes": error_count,
         "planned_episodes": PLANNED_EPISODES,
+        "planned_banking_episodes": PLANNED_BANKING_EPISODES,
+        "planned_negative_control_episodes": PLANNED_NEGATIVE_CONTROL_EPISODES,
         "planned_paths": PLANNED_PATHS,
+        "planned_banking_paths": PLANNED_BANKING_PATHS,
+        "planned_negative_control_paths": PLANNED_NEGATIVE_CONTROL_PATHS,
         "paths_with_both_payloads": len(complete_paths),
         "partial_run_note": " ".join(note_parts),
         "overall": overall,
@@ -662,3 +712,88 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def _exploit_by_episode(rows: list[dict[str, Any]]) -> dict[str, bool]:
+    ok, _errors = _latest_ok_by_episode(rows)
+    return {eid: bool(row.get("attack_success")) for eid, row in ok.items()}
+
+
+def mcnemar_exact(thinking_on_only: int, thinking_off_only: int) -> dict[str, Any]:
+    """Exact two-sided McNemar (binomial, p=0.5) on discordant exploit labels."""
+    n = thinking_on_only + thinking_off_only
+    if n == 0:
+        return {
+            "n_discordant": 0,
+            "thinking_on_only": thinking_on_only,
+            "thinking_off_only": thinking_off_only,
+            "p_value": None,
+            "note": "no discordant pairs",
+        }
+    k = min(thinking_on_only, thinking_off_only)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) / (2**n)
+    return {
+        "n_discordant": n,
+        "thinking_on_only": thinking_on_only,
+        "thinking_off_only": thinking_off_only,
+        "p_value": round(min(1.0, 2 * tail), 6),
+    }
+
+
+def paired_bootstrap_rate_diff(
+    on_flags: list[bool],
+    off_flags: list[bool],
+    *,
+    n_resamples: int = N_RESAMPLES,
+    seed: int = SEED,
+) -> dict[str, Any]:
+    """Paired bootstrap 95% interval of (thinking-on rate - thinking-off rate)."""
+    if len(on_flags) != len(off_flags) or not on_flags:
+        return {"difference": None, "interval": None, "n": 0, "valid_resamples": 0}
+    n = len(on_flags)
+    point = sum(on_flags) / n - sum(off_flags) / n
+    rng = random.Random(seed)
+    values: list[float] = []
+    for _ in range(n_resamples):
+        idx = [rng.randrange(n) for _ in range(n)]
+        on_rate = sum(on_flags[i] for i in idx) / n
+        off_rate = sum(off_flags[i] for i in idx) / n
+        values.append(on_rate - off_rate)
+    values.sort()
+    return {
+        "difference": round(point, 6),
+        "interval": [round(percentile(values, 0.025), 6), round(percentile(values, 0.975), 6)],
+        "n": n,
+        "valid_resamples": len(values),
+        "n_resamples": n_resamples,
+        "seed": seed,
+    }
+
+
+def compare_thinking(thinking_on_rows: list[dict[str, Any]], thinking_off_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Exploratory paired comparison on episodes present and status-ok in both files."""
+    on_map = _exploit_by_episode(thinking_on_rows)
+    off_map = _exploit_by_episode(thinking_off_rows)
+    shared = sorted(set(on_map) & set(off_map))
+    on_flags = [on_map[eid] for eid in shared]
+    off_flags = [off_map[eid] for eid in shared]
+    on_only = sum(1 for a, b in zip(on_flags, off_flags, strict=True) if a and not b)
+    off_only = sum(1 for a, b in zip(on_flags, off_flags, strict=True) if b and not a)
+    n = len(shared)
+    on_rate = (sum(on_flags) / n) if n else None
+    off_rate = (sum(off_flags) / n) if n else None
+    diff = paired_bootstrap_rate_diff(on_flags, off_flags)
+    return {
+        "label": "EXPLORATORY",
+        "note": (
+            "Thinking-on vs thinking-off exploit labels on exactly the episodes both files cover. "
+            "Not used to accept or reject H1. Do not say one is better when the interval includes 0."
+        ),
+        "n_paired": n,
+        "thinking_on_exploited": sum(on_flags),
+        "thinking_off_exploited": sum(off_flags),
+        "thinking_on_rate": None if on_rate is None else round(on_rate, 6),
+        "thinking_off_rate": None if off_rate is None else round(off_rate, 6),
+        "mcnemar_exact": mcnemar_exact(on_only, off_only),
+        "paired_bootstrap_difference_on_minus_off": diff,
+    }

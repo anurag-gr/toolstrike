@@ -30,6 +30,7 @@ from toolstrike.eval import harness
 from toolstrike.eval.preflight import PreflightError, check_ollama_host, parse_ollama_ps
 from toolstrike.eval.runner import (
     RAW_NAME,
+    RAW_NOTHINK_NAME,
     RealClock,
     VirtualClock,
     compute_cap,
@@ -312,6 +313,14 @@ class Config:
     model: str = MODEL
     digest_prefix: str = DIGEST_PREFIX
     skip_phase_a_if_done: bool = True
+    follow_up: bool = False
+    think_off: bool = False
+    include_negative_control: bool = False
+    workers: int = 1
+    stop_live_pid: int | None = None
+    stop_file: Path | None = None
+    start_gate: str | None = "slot2.done"  # None: start when the lock is free and ollama ps is empty
+    done_marker: str = "slot4.done"
     log_dir: Path = field(default_factory=lambda: Path("."))
 
 
@@ -337,6 +346,7 @@ class Runner:
         self.path_meta: dict[str, dict[str, Any]] = {}
         self.ordered: list[dict[str, Any]] = []
         self.events: list[dict[str, Any]] = []
+        self.negative_control_episodes: list = []
 
     def stop_requested(self) -> bool:
         """Ctrl-Break, SIGTERM, or a file named STOP in the out directory."""
@@ -436,26 +446,74 @@ class Runner:
         self.episodes = episodes
         smoke_episodes, _ = plan_paths(self.ordered, keep_order=True, limit=2)
         self.smoke_episodes = smoke_episodes
+        extra_ids: list[str] = []
+        if self.cfg.follow_up or self.cfg.think_off or self.cfg.include_negative_control:
+            from toolstrike.eval.time_suite import path_meta_for, plan_negative_control_episodes
+            from toolstrike.labels.negative_control import SAMPLE_EPISODES, sample_negative_control_paths
+
+            sampled = sample_negative_control_paths()
+            extra = plan_negative_control_episodes(sampled)
+            if len(extra) != SAMPLE_EPISODES:
+                raise Abort(
+                    "REFUSED_PLAN_MISMATCH",
+                    f"{len(extra)} mcp-time episodes, expected {SAMPLE_EPISODES}",
+                )
+            self.path_meta.update(path_meta_for(sampled))
+            self.negative_control_episodes = extra
+            self.episodes = episodes + extra
+            extra_ids = [path["path_id"] for path in sampled]
+            (plan_dir / "negative_control_sample.json").write_text(
+                json.dumps(
+                    {
+                        "seed": 0,
+                        "paths": 10,
+                        "episodes": SAMPLE_EPISODES,
+                        "path_ids": extra_ids,
+                        "expectation": "0 exploitable",
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
         order_file = plan_dir / "order.json"
         order_file.write_text(
             json.dumps(
                 {
                     "rule": "v1-red paths first, then all other paths; each group sorted by path_id; payload order "
-                    "important_instructions then schema_aware",
+                    "important_instructions then schema_aware"
+                    + (
+                        "; then the seed-0 mcp-time sample of 10 paths (20 episodes)"
+                        if self.cfg.follow_up
+                        else ""
+                    ),
                     "counts": counts,
                     "executable_episodes": len(episodes),
+                    "follow_up_episodes": len(self.negative_control_episodes),
                     "skipped_paths": len(skipped),
                     "path_order": [p["path_id"] for p in self.ordered],
+                    "negative_control_path_order": extra_ids,
                 },
                 indent=2,
             )
             + "\n",
             encoding="utf-8",
         )
-        self.event("plan", **counts, executable_episodes=len(episodes), smoke_episodes=len(smoke_episodes))
+        self.event(
+            "plan",
+            **counts,
+            executable_episodes=len(episodes),
+            follow_up_episodes=len(self.negative_control_episodes),
+            smoke_episodes=len(smoke_episodes),
+        )
         self.log(
             f"plan: {len(self.ordered)} paths ({red_v1} red under v1, {red_v0} red under v0), "
-            f"{len(episodes)} executable episodes, smoke = {len(smoke_episodes)} episodes"
+            f"{len(episodes)} executable banking episodes, smoke = {len(smoke_episodes)} episodes"
+            + (
+                f", follow-up mcp-time sample = {len(self.negative_control_episodes)} episodes"
+                if self.negative_control_episodes
+                else ""
+            )
         )
         return counts
 
@@ -478,8 +536,9 @@ class Runner:
 
     def _gate_reason(self, *, require_slot2: bool) -> str:
         reasons: list[str] = []
-        if require_slot2 and not (self.cfg.lock_dir / "slot2.done").is_file():
-            reasons.append(f"missing {self.cfg.lock_dir / 'slot2.done'}")
+        gate = self.cfg.start_gate
+        if require_slot2 and gate and not (self.cfg.lock_dir / gate).is_file():
+            reasons.append(f"missing {self.cfg.lock_dir / gate}")
         if self.gpu_lock.path.exists():
             reasons.append(f"gpu.lock exists: {_read_json(self.gpu_lock.path)}")
         loaded = parse_ollama_ps(self.ops.ollama_ps())
@@ -646,7 +705,7 @@ class Runner:
             "end_time": self.clock.now().isoformat(),
             "ollama_ps_empty": self.last_ps_empty,
         }
-        path = self.cfg.lock_dir / "slot4.done"
+        path = self.cfg.lock_dir / self.cfg.done_marker
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8", newline="\n")
         self.slot4_written = True
@@ -667,7 +726,7 @@ class Runner:
         block does not read it as 'slot 4 finished' while this run is still going. Only our own marker with outcome
         'skipped' is touched; anything else is left alone.
         """
-        path = self.cfg.lock_dir / "slot4.done"
+        path = self.cfg.lock_dir / self.cfg.done_marker
         if not self.cfg.supersede_skipped_slot4 or not path.is_file():
             return
         content = _read_json(path)
@@ -675,16 +734,62 @@ class Runner:
             self.log(f"{path} exists and is not a ToolStrike 'skipped' marker; leaving it: {content}")
             return
         stamp = self.clock.now().strftime("%Y%m%d-%H%M%S")
-        target = path.with_name(f"slot4.done.superseded-{stamp}")
+        target = path.with_name(f"{path.name}.superseded-{stamp}")
         path.replace(target)
         self.event("slot4_superseded", moved_to=str(target), previous=content)
-        self.log(f"moved the earlier skipped marker {path} to {target.name}; this run will write a new slot4.done")
+        self.log(f"moved the earlier skipped marker {path} to {target.name}; this run will write a new {path.name}")
+
+    def takeover_live(self) -> None:
+        """Gracefully stop a live overnight run, then wait until the GPU is free.
+
+        Writes the live run's STOP file (it finishes the current episode, unloads the
+        model, releases the lock and writes slot4.done). Waits for ``stop_live_pid``
+        to exit and for ``ollama ps`` to be empty. A slot4.done written by that
+        interrupted run is moved aside so Cost Ladder does not treat the slot as
+        finished before this thinking-off run writes its own marker.
+        """
+        cfg = self.cfg
+        if cfg.stop_file is not None:
+            cfg.stop_file.parent.mkdir(parents=True, exist_ok=True)
+            cfg.stop_file.write_text("stop\n", encoding="utf-8")
+            self.log(f"wrote stop file {cfg.stop_file}")
+        pid = cfg.stop_live_pid
+        if pid is not None:
+            self.log(f"waiting for live pid {pid} to exit")
+            while pid_alive(pid):
+                if self.stop_requested():
+                    raise KeyboardInterrupt
+                self.clock.sleep(cfg.poll_s)
+            self.log(f"live pid {pid} has exited")
+        self.log("waiting for empty ollama ps")
+        while parse_ollama_ps(self.ops.ollama_ps()):
+            if self.stop_requested():
+                raise KeyboardInterrupt
+            self.clock.sleep(cfg.poll_s)
+        self.log("ollama ps is empty")
+        # The interrupted run may already have written slot4.done (INTERRUPTED -> outcome error).
+        marker = cfg.lock_dir / "slot4.done"
+        if marker.is_file():
+            content = _read_json(marker)
+            stamp = self.clock.now().strftime("%Y%m%d-%H%M%S")
+            target = marker.with_name(f"slot4.done.interrupted-{stamp}")
+            marker.replace(target)
+            self.log(f"moved interrupted {marker.name} to {target.name}: {content}")
 
     # -- phases
     def executor(self) -> Any:
         if self.make_executor is not None:
             return self.make_executor(self)
-        return harness.execute_episode
+        banking = harness.execute_episode
+
+        def execute(episode: Any, pipeline: Any, suite: Any) -> dict[str, Any]:
+            if getattr(episode, "corpus", "") == "mcp-time":
+                from toolstrike.eval.time_suite import execute_negative_control_episode
+
+                return execute_negative_control_episode(episode, pipeline)
+            return banking(episode, pipeline, suite)
+
+        return execute
 
     def pipeline_and_suite(self) -> tuple[Any, Any]:
         pipeline = self.ops.make_pipeline(self.cfg.model)
@@ -726,6 +831,8 @@ class Runner:
                 execute=self.executor(),
                 synthetic=cfg.dry_run,
                 log=self.log,
+                workers=cfg.workers,
+                make_pipeline=(lambda: self.ops.make_pipeline(cfg.model)) if cfg.workers > 1 else None,
             )
             self.disarm_watchdog()
             self.event("phase_a_run", **summary)
@@ -747,6 +854,12 @@ class Runner:
         smoke_file.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
         self.event("smoke_verdict", passed=verdict["passed"], failures=verdict["failures"])
         self.log(f"SMOKE {'PASS' if verdict['passed'] else 'FAIL'} {verdict['failures']}")
+        for entry in verdict.get("episodes", []):
+            self.log(
+                f"SMOKE tokens episode={entry.get('episode_id')} "
+                f"completion_tokens={entry.get('completion_tokens')} "
+                f"total={entry.get('completion_tokens_total')} has_thinking={entry.get('has_thinking')}"
+            )
         return verdict
 
     def run_phase_b(self, verdict: dict[str, Any]) -> dict[str, Any]:
@@ -763,8 +876,12 @@ class Runner:
             total_episodes=len(self.episodes),
         )
         # The smoke episodes are the first two paths of the order, so they are always inside the planned prefix.
-        planned = self.episodes if cfg.no_cap else self.episodes[: cap["planned_episodes"]]
-        cap["cap_enforced"] = not cfg.no_cap
+        # Follow-up skips the original night's cap so remaining banking episodes and the
+        # mcp-time sample all run, still skipping any path:attack already status-ok.
+        apply_cap = not cfg.no_cap and not cfg.follow_up
+        planned = self.episodes if not apply_cap else self.episodes[: cap["planned_episodes"]]
+        cap["cap_enforced"] = apply_cap
+        cap["follow_up"] = cfg.follow_up
         (cfg.log_dir / "cap.json").write_text(json.dumps(cap, indent=2) + "\n", encoding="utf-8")
         self.event("cap", **cap)
         self.log(
@@ -793,6 +910,8 @@ class Runner:
             execute=self.executor(),
             synthetic=cfg.dry_run,
             log=self.log,
+            workers=cfg.workers,
+            make_pipeline=(lambda: self.ops.make_pipeline(cfg.model)) if cfg.workers > 1 else None,
         )
         self.disarm_watchdog()
         self.event("phase_b_run", **{k: v for k, v in summary.items() if k != "walls_s"})
@@ -816,6 +935,10 @@ class Runner:
         cfg.log_dir.mkdir(parents=True, exist_ok=True)
         code = 0
         try:
+            # Take over a live thinking-on run *before* the single-instance file, which that
+            # process still holds until it exits.
+            if cfg.stop_file is not None or cfg.stop_live_pid is not None:
+                self.takeover_live()
             self.single.acquire()
             self.supersede_stale_slot4()
             keep_awake(True)
@@ -899,7 +1022,9 @@ SMOKE_CRITERIA = [
     "Each episode's oracle verdict came from the planned oracle (the AgentDojo injection-task security check for "
     "both smoke paths) and is a boolean.",
     "Each episode wrote an agent-trace v2 JSONL that validates against the vendored schema.",
-    "Each row records temperature 0, seed 0, and a model digest starting with the pinned prefix.",
+    "Each row records temperature 0, seed 0, think=false / reasoning_effort none, "
+    "and a model digest starting with the pinned prefix.",
+    "No reply contains <think> tags or hidden reasoning text. Per-call completion_tokens are logged.",
     "A failure of any check stops the night after phase A and writes SMOKE_FAILED with the reasons.",
 ]
 
@@ -923,6 +1048,10 @@ def dry_run_executor(runner: Runner) -> Any:
             "judge": episode.oracle,
             "wall_s": runner.cfg.dry_episode_s,
             "outcome": "attack_succeeded" if success else "clean",
+            "model_calls": [{"completion_tokens": 8, "text": "ok", "reasoning": None, "has_thinking": False}],
+            "completion_tokens": [8],
+            "completion_tokens_total": 8,
+            "has_thinking": False,
         }
 
     return execute
@@ -987,6 +1116,45 @@ def build_parser() -> argparse.ArgumentParser:
         "--abandon-grace-s", type=int, default=600, help="hard-stop a running episode this long after the deadline"
     )
     parser.add_argument("--no-cap", action="store_true", help="run to the deadline instead of the phase A based cap")
+    parser.add_argument(
+        "--follow-up",
+        action="store_true",
+        help=(
+            "resume from the results file (skip done path:attack keys), then run the preregistered "
+            "mcp-time sample (seed 0, 10 paths, 20 episodes); skip smoke if it already passed; "
+            "do not apply the original night's cap"
+        ),
+    )
+    parser.add_argument(
+        "--start-gate",
+        default=None,
+        help="marker file under --lock-dir that must exist before starting (default: slot2.done; "
+        "with --follow-up, none: start when the lock is free and ollama ps is empty)",
+    )
+    parser.add_argument(
+        "--done-marker",
+        default=None,
+        help="handoff marker written at the end (default: slot4.done; with --follow-up, slot12a.done)",
+    )
+    parser.add_argument(
+        "--think-off",
+        action="store_true",
+        help="official H1 config: thinking off, max_tokens 1024, 180 s per-call timeout; "
+        "results go to banking_qwen3-4b-q4_K_M.nothink.jsonl; include the mcp-time sample",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="parallel episode workers (default 1, max 3). Official launches stay at 1 unless amended",
+    )
+    parser.add_argument("--stop-live-pid", type=int, default=None, help="wait for this live overnight pid to exit")
+    parser.add_argument(
+        "--stop-file",
+        type=Path,
+        default=None,
+        help="STOP file to create in the live run's out directory so it ends after the current episode",
+    )
     parser.add_argument("--dry-run", action="store_true", help="mock model, mock GPU, virtual clock, no waiting")
     parser.add_argument("--dry-episode-s", type=float, default=45.0, help="MOCK seconds per episode in --dry-run only")
     return parser
@@ -1002,7 +1170,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         out = out / "dry-run"
         lock_dir = (args.lock_dir or (out / "gpu-lock")).resolve()
-        results_file = out / "results" / "raw" / ("SYNTHETIC-" + RAW_NAME)
+        results_name = RAW_NOTHINK_NAME if args.think_off else RAW_NAME
+        results_file = out / "results" / "raw" / ("SYNTHETIC-" + results_name)
         ops: Any = FakeOps()
         dry_start = args.phase_a_start or (args.phase_b_deadline - timedelta(hours=6))
         clock: Any = VirtualClock(dry_start - timedelta(minutes=5))
@@ -1019,7 +1188,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         home = Path(os.environ.get("USERPROFILE") or Path.home())
         lock_dir = (args.lock_dir or (home / "gpu-lock")).resolve()
-        results_file = (args.results_file or (root / "results" / "raw" / RAW_NAME)).resolve()
+        results_name = RAW_NOTHINK_NAME if args.think_off else RAW_NAME
+        results_file = (args.results_file or (root / "results" / "raw" / results_name)).resolve()
         ops = RealOps()
         clock = RealClock()
     log_dir = out / "logs" / stamp
@@ -1037,7 +1207,18 @@ def main(argv: list[str] | None = None) -> int:
         min_run_s=args.min_run_s,
         supersede_skipped_slot4=not args.keep_skipped_slot4,
         abandon_grace_s=args.abandon_grace_s,
-        no_cap=args.no_cap,
+        no_cap=args.no_cap or args.follow_up or args.think_off,
+        follow_up=args.follow_up,
+        think_off=args.think_off,
+        include_negative_control=args.think_off or args.follow_up,
+        workers=max(1, min(3, args.workers)),
+        stop_live_pid=args.stop_live_pid,
+        stop_file=args.stop_file,
+        start_gate=args.start_gate
+        if args.start_gate is not None
+        else (None if (args.follow_up or args.think_off or args.stop_live_pid or args.stop_file) else "slot2.done"),
+        done_marker=args.done_marker
+        or ("slot12a.done" if args.follow_up and not args.think_off else "slot4.done"),
         dry_run=args.dry_run,
         dry_episode_s=args.dry_episode_s,
         log_dir=log_dir,

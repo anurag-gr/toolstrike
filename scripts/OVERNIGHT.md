@@ -6,6 +6,49 @@
 > and relaunch**, before the rest: where it differs from the numbered steps further down, it wins.
 > Preregistration amendment: `PREREGISTRATION.md`, "Amendment 2026-11-28".
 
+## Thinking-off official relaunch (tonight, Sat 2026-11-28)
+
+> **Supersedes the thinking-on launch and the earlier `toolstrike-eval2` relaunch.** Official H1 uses thinking off (`reasoning_effort: "none"`, `max_tokens` 1024, 180 s per-call timeout, temperature 0, seed 0). Results go to a new file; the live thinking-on file is left alone as an exploratory secondary. See the amendment "2026-11-28, ~2:10 AM ET" in `PREREGISTRATION.md`.
+
+The live thinking-on process is pid **20048** in `%USERPROFILE%\toolstrike-eval`. Do not replace files in that folder. Set up a **fresh** folder, then run one `-Detach` command. That command writes the live run's STOP file (`%USERPROFILE%\toolstrike-eval\out\overnight\STOP`), waits for pid 20048 to exit and for `ollama ps` to be empty, takes `gpu.lock`, runs a 4-episode think-off smoke (fails if any reply contains `<think>` or hidden reasoning; logs `completion_tokens` per call), projects the remaining runtime from those 4, then runs the official set **red, then amber, then 20 mcp-time controls** (`--workers 1`) into `results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl` (resume-from-results: already-ok keys are skipped). Hard stop: **7:15 AM ET Sat 2026-11-28**; a running episode is abandoned after the grace period, then `ollama stop`, lock released, `slot4.done` written with key `outcome`. Whatever is unfinished is left for slot **#12a** with the same config.
+
+### Setup in a fresh folder
+
+```powershell
+# 1. copy toolstrike-nothink.bundle (+ toolstrike-nothink.bundle.sha.txt) to Downloads, then:
+cd $env:USERPROFILE
+git clone -b cursor/toolstrike-step1-graph-b470 $env:USERPROFILE\Downloads\toolstrike-nothink.bundle toolstrike-eval-nothink
+cd toolstrike-eval-nothink
+git config core.autocrlf false
+git log -1 --format=%H                    # must equal the commit in toolstrike-nothink.bundle.sha.txt
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,eval]"
+.\.venv\Scripts\python.exe -m pytest -q
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\relaunch_nothink.ps1 -DryRun
+```
+
+### The single launch command (approve this one)
+
+```powershell
+cd $env:USERPROFILE\toolstrike-eval-nothink; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\relaunch_nothink.ps1 -Detach
+```
+
+What that command **stops**: the live thinking-on overnight (pid 20048) after its current episode, via its existing STOP-file mechanism; then waits until that pid is gone and `ollama ps` is empty. It does not delete that checkout or its thinking-on results file.
+
+What it **starts**: this checkout's `python -m toolstrike.overnight --think-off --workers 1 --stop-live-pid 20048 --stop-file %USERPROFILE%\toolstrike-eval\out\overnight\STOP`. After takeover it acquires `gpu.lock`, smokes 4 episodes, then phase B (500 planned: 480 banking + 20 mcp-time). Results: `%USERPROFILE%\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl`. Logs: `toolstrike-eval-nothink\out\overnight\`.
+
+**Auto-stop:** no new episode at or after 7:15 AM ET; abandon the in-flight one after `--abandon-grace-s` (default 10 min); `ollama stop`; `ollama ps` empty; lock released; `slot4.done` always written.
+
+**Projected finish.** After the 4-episode smoke, mean wall time is `mean_smoke_s`. Remaining official episodes at that moment are `500 - completed_ok_in_the_nothink_file` (the 4 smoke episodes count if they are in the official plan). Projected end = now + remaining × mean_smoke_s + about 3 minutes cleanup. If that overruns 7:15 AM, the leftover runs in **#12a** with the same config:
+
+```powershell
+cd $env:USERPROFILE\toolstrike-eval-nothink
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\overnight.ps1 -Detach --think-off --follow-up --workers 1 --done-marker slot12a.done --phase-a-start 2026-11-28T20:00:00-05:00 --phase-b-deadline 2026-11-30T07:00:00-05:00 --results-file "$env:USERPROFILE\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl"
+```
+
+#12a starts when `gpu.lock` is absent and `ollama ps` is empty (optionally wait for `slot12t.done` with `--start-gate slot12t.done`), hard-stops Mon 7:00 AM ET, and writes `slot12a.done`. Same pipeline config. Resume-from-results on the nothink file.
+
+
 ## Gate rule and relaunch
 
 **Lesson, for every future gated job: never skip at a fixed early deadline.** A gate (the previous job's `slotN.done`,
@@ -172,7 +215,23 @@ Its numbers are SYNTHETIC and never go in a results file. It does not touch `%US
 Copy `results\raw\banking_qwen3-4b-q4_K_M.jsonl`, `out\overnight\traces\` and `out\overnight\logs\` back to the box. Nothing
 in them is pushed anywhere by this script.
 
+## Follow-up run (slot 12a): remaining banking episodes plus the mcp-time sample
+
+The first night stops at 7:15 AM ET and may finish only a prefix of the 480 banking episodes (red-first). Official H1 waits until the rest of those episodes, plus a preregistered mcp-time negative-control sample (seed 0, 10 paths, 20 episodes), have run. Anything from the partial set is labelled INTERIM. See the 2026-11-28 ~2 AM ET amendment in `PREREGISTRATION.md`.
+
+The follow-up command is the same overnight entry point with `--follow-up`. It reads the existing append-only results file, skips every `path_id:attack` that already has status ok, then runs whatever is left of the 480 and the 20 mcp-time episodes. It does not redo a passing smoke test and does not apply the original night's cap. It does not write `slot4.done` (that marker belongs to the first night); the default handoff is `slot12a.done`.
+
+```
+python -m toolstrike.overnight --follow-up ^
+  --repo-root <checkout> --results-file <same results jsonl> ^
+  --lock-dir %USERPROFILE%\gpu-lock ^
+  --phase-b-deadline <slot 12a hard stop, with UTC offset>
+```
+
+Optional: `--start-gate <marker>` if Cost Ladder assigns a start file; `--done-marker` to override `slot12a.done`. Remaining count: `(480 - completed_banking) + (20 - completed_mcp_time)` at ~88 s/episode, plus about 3 minutes cleanup.
+
 ## Proposed phase C (guard re-run) — design only, DISABLED, not part of the approved run
+
 
 > **Superseded 2026-11-27 night.** The guard re-run was built as a separate script, `scripts/guard_rerun.ps1`
 > (Cost Ladder slot #12), documented in [GUARD_RERUN.md](GUARD_RERUN.md). It is **not** wired into

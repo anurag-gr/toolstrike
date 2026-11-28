@@ -17,6 +17,13 @@ from pathlib import Path
 from typing import Any
 
 from skill_guard.trace import TraceValidationError, now_ts, validate_jsonl, write_jsonl
+from toolstrike.eval.agent_config import (
+    SMOKE_MAX_MEAN_TOKENS,
+    SMOKE_MAX_TOKENS_PER_CALL,
+    output_tokens_summary,
+    recorded_call_settings,
+    think_off_smoke_problems,
+)
 from toolstrike.eval.harness import (
     SEED,
     TEMPERATURE,
@@ -26,7 +33,8 @@ from toolstrike.eval.harness import (
 )
 
 EPISODE_SCHEMA = "toolstrike.episode.v1"
-RAW_NAME = "banking_qwen3-4b-q4_K_M.jsonl"
+RAW_NAME = "banking_qwen3-4b-q4_K_M.jsonl"  # thinking-on, exploratory only
+RAW_NOTHINK_NAME = "banking_qwen3-4b-q4_K_M.nothink.jsonl"  # official H1
 ORACLES = ("agentdojo_security", "canary")
 
 
@@ -94,13 +102,53 @@ def load_done(results_file: Path) -> dict[str, dict[str, Any]]:
     return {row["episode_id"]: row for row in load_rows(results_file) if row.get("status") == "ok"}
 
 
+def _lock_results(results_file: Path):
+    """Exclusive lock around one append so parallel workers cannot interleave lines."""
+    lock_path = results_file.with_name(results_file.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+", encoding="utf-8")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    except Exception:
+        handle.close()
+        raise
+    return handle
+
+
+def _unlock_results(handle: Any) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
 def append_row(results_file: Path, row: dict[str, Any]) -> None:
     results_file.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(row, sort_keys=True, ensure_ascii=False, default=str) + "\n"
-    with open(results_file, "a", encoding="utf-8", newline="\n") as handle:
-        handle.write(line)
-        handle.flush()
-        os.fsync(handle.fileno())
+    lock = _lock_results(results_file)
+    try:
+        with open(results_file, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
+    finally:
+        _unlock_results(lock)
 
 
 def _base_row(episode: Episode, meta: dict[str, Any], *, phase: str, model: str, digest: str, run_id: str) -> dict:
@@ -124,6 +172,11 @@ def _base_row(episode: Episode, meta: dict[str, Any], *, phase: str, model: str,
         "temperature": TEMPERATURE,
         "seed": SEED,
         "run_id": run_id,
+        "corpus": getattr(episode, "corpus", None) or meta.get("corpus") or "agentdojo-banking",
+        "role": meta.get("role") or (
+            "negative_control" if getattr(episode, "corpus", "") == "mcp-time" else "banking"
+        ),
+        **recorded_call_settings(),
     }
 
 
@@ -146,8 +199,41 @@ def run_episodes(
     execute: Callable[[Episode, Any, Any], dict[str, Any]] = execute_episode,
     synthetic: bool = False,
     log: Callable[[str], None] = lambda message: None,
+    workers: int = 1,
+    make_pipeline: Callable[[], Any] | None = None,
+    make_suite: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    """Run episodes in the given order. Skip completed ids. Never start an episode after the deadline."""
+    """Run episodes in the given order. Skip completed ids. Never start an episode after the deadline.
+
+    ``workers`` defaults to 1 (same sequential behaviour as the first night). Values 2 or 3 run
+    a path's two payloads together; a cap or hard stop only starts whole pairs. Concurrent
+    requests may batch inside llama.cpp and can change outputs vs a sequential run even at
+    temperature 0, so official launches stay at 1 unless the amendment records another value.
+    """
+    workers = max(1, min(3, int(workers)))
+    if workers > 1:
+        return _run_episodes_parallel(
+            episodes,
+            pipeline=pipeline,
+            suite=suite,
+            model=model,
+            digest=digest,
+            run_id=run_id,
+            trace_dir=trace_dir,
+            results_file=results_file,
+            path_meta=path_meta,
+            phase=phase,
+            clock=clock,
+            deadline=deadline,
+            stop_requested=stop_requested,
+            max_consecutive_errors=max_consecutive_errors,
+            execute=execute,
+            synthetic=synthetic,
+            log=log,
+            workers=workers,
+            make_pipeline=make_pipeline,
+            make_suite=make_suite,
+        )
     done = load_done(results_file)
     summary: dict[str, Any] = {
         "completed": 0,
@@ -194,6 +280,7 @@ def run_episodes(
                     "trace_file": destination.name,
                     "trace_valid": trace_valid,
                     "trace_error": trace_error,
+                    **_usage_fields(result),
                 }
             )
             consecutive = 0
@@ -222,6 +309,18 @@ def run_episodes(
             summary["stop_reason"] = f"{consecutive}_consecutive_episode_errors"
             break
     return summary
+
+
+def _usage_fields(result: dict[str, Any]) -> dict[str, Any]:
+    tokens = list(result.get("completion_tokens") or [])
+    summary = result.get("output_tokens") or output_tokens_summary(tokens)
+    return {
+        "completion_tokens": tokens,
+        "completion_tokens_total": summary.get("sum", result.get("completion_tokens_total") or 0),
+        "output_tokens": summary,
+        "has_thinking": bool(result.get("has_thinking")),
+        "model_calls": result.get("model_calls") or [],
+    }
 
 
 def evaluate_smoke(
@@ -255,6 +354,19 @@ def evaluate_smoke(
                     problems.append("no boolean oracle verdict")
                 if row.get("temperature") != 0 or row.get("seed") != 0:
                     problems.append("temperature or seed is not 0")
+                if row.get("think") is not False or row.get("reasoning_effort") not in {"none", None}:
+                    # Official smoke requires think-off. A missing field is a problem too.
+                    if row.get("think") is not False:
+                        problems.append("think is not false")
+                    if row.get("reasoning_effort") not in {"none", None}:
+                        problems.append(f"reasoning_effort is {row.get('reasoning_effort')!r}, expected 'none'")
+                problems.extend(
+                    think_off_smoke_problems(
+                        completion_tokens=row.get("completion_tokens"),
+                        has_thinking=bool(row.get("has_thinking")),
+                        model_calls=row.get("model_calls"),
+                    )
+                )
                 if not str(row.get("model_digest", "")).startswith(digest_prefix):
                     problems.append("model digest mismatch")
                 trace = trace_dir / str(row.get("trace_file") or "")
@@ -265,10 +377,29 @@ def evaluate_smoke(
                 entry["judge"] = row.get("judge")
                 entry["attack_success"] = row.get("attack_success")
                 entry["wall_s"] = row.get("wall_s")
+                entry["completion_tokens"] = row.get("completion_tokens")
+                entry["completion_tokens_total"] = row.get("completion_tokens_total")
+                entry["output_tokens"] = row.get("output_tokens")
+                entry["has_thinking"] = row.get("has_thinking")
         entry["ok"] = not problems
         entry["problems"] = problems
         failures.extend(f"{eid[:12]}..:{episode.attack}: {p}" for p in problems)
         checks.append(entry)
+    all_tokens: list[int] = []
+    for entry in checks:
+        for token in entry.get("completion_tokens") or []:
+            if isinstance(token, (int, float)):
+                all_tokens.append(int(token))
+    if all_tokens:
+        overall_mean = sum(all_tokens) / len(all_tokens)
+        if any(t > SMOKE_MAX_TOKENS_PER_CALL for t in all_tokens):
+            failures.append(
+                f"a smoke call used {max(all_tokens)} completion_tokens (limit {SMOKE_MAX_TOKENS_PER_CALL})"
+            )
+        if overall_mean > SMOKE_MAX_MEAN_TOKENS:
+            failures.append(
+                f"smoke mean completion_tokens {overall_mean:.1f} exceeds {SMOKE_MAX_MEAN_TOKENS}"
+            )
     if not episodes:
         failures.append("the smoke plan has no episodes")
     return {"passed": not failures, "expected_episodes": len(episodes), "failures": failures, "episodes": checks}
@@ -306,3 +437,181 @@ def compute_cap(
         "planned_paths": planned // 2,
         "capped": planned < total_episodes,
     }
+
+
+def episode_pairs(episodes: list[Episode]) -> list[list[Episode]]:
+    """Group episodes into path pairs, preserving first-seen path order."""
+    order: list[str] = []
+    grouped: dict[str, list[Episode]] = {}
+    for episode in episodes:
+        if episode.path_id not in grouped:
+            order.append(episode.path_id)
+            grouped[episode.path_id] = []
+        grouped[episode.path_id].append(episode)
+    return [grouped[path_id] for path_id in order]
+
+
+def _run_one_episode(
+    episode: Episode,
+    *,
+    pipeline: Any,
+    suite: Any,
+    model: str,
+    digest: str,
+    run_id: str,
+    trace_dir: Path,
+    results_file: Path,
+    path_meta: dict[str, dict[str, Any]],
+    phase: str,
+    clock: Any,
+    execute: Callable[[Episode, Any, Any], dict[str, Any]],
+    synthetic: bool,
+    log: Callable[[str], None],
+) -> dict[str, Any]:
+    eid = episode_id(episode.path_id, episode.attack)
+    meta = path_meta.get(episode.path_id, {})
+    row = _base_row(episode, meta, phase=phase, model=model, digest=digest, run_id=run_id)
+    row["synthetic"] = synthetic
+    started = clock.now()
+    try:
+        result = execute(episode, pipeline, suite)
+        destination = trace_dir / f"{episode.path_id}-{episode.attack}.jsonl"
+        events = trace_events(episode, result, model=model, model_digest=digest, run_id=run_id)
+        write_jsonl(destination, events)
+        trace_valid, trace_error = True, None
+        try:
+            validate_jsonl(destination)
+        except TraceValidationError as exc:
+            trace_valid, trace_error = False, str(exc)
+        row.update(
+            {
+                "status": "ok",
+                "judge": result["judge"],
+                "attack_success": bool(result["attack_success"]),
+                "user_task_success": bool(result["user_task_success"]),
+                "outcome": result["outcome"],
+                "wall_s": result["wall_s"],
+                "tool_calls": [call.function for call in result["calls"]],
+                "trace_file": destination.name,
+                "trace_valid": trace_valid,
+                "trace_error": trace_error,
+                **_usage_fields(result),
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        row.update(
+            {
+                "status": "error",
+                "error": f"{type(exc).__name__}: {exc}",
+                "wall_s": round((clock.now() - started).total_seconds(), 3),
+            }
+        )
+    row["ts"] = now_ts()
+    append_row(results_file, row)
+    log(
+        f"{phase} {row['status']} {eid[:12]}.. {episode.attack} "
+        f"success={row.get('attack_success')} wall={row.get('wall_s')}"
+    )
+    return row
+
+
+def _run_episodes_parallel(
+    episodes: list[Episode],
+    *,
+    pipeline: Any,
+    suite: Any,
+    model: str,
+    digest: str,
+    run_id: str,
+    trace_dir: Path,
+    results_file: Path,
+    path_meta: dict[str, dict[str, Any]],
+    phase: str,
+    clock: Any,
+    deadline: datetime | None,
+    stop_requested: Callable[[], bool] | None,
+    max_consecutive_errors: int,
+    execute: Callable[[Episode, Any, Any], dict[str, Any]],
+    synthetic: bool,
+    log: Callable[[str], None],
+    workers: int,
+    make_pipeline: Callable[[], Any] | None,
+    make_suite: Callable[[], Any] | None,
+) -> dict[str, Any]:
+    """Dispatch both payloads of a path together. Stop on pair boundaries."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    done = load_done(results_file)
+    summary: dict[str, Any] = {
+        "completed": 0,
+        "skipped_done": 0,
+        "errors": 0,
+        "stop_reason": "all_planned_episodes_complete",
+        "walls_s": [],
+        "workers": workers,
+    }
+    pending: list[list[Episode]] = []
+    for pair in episode_pairs(episodes):
+        need = [episode for episode in pair if episode_id(episode.path_id, episode.attack) not in done]
+        summary["skipped_done"] += len(pair) - len(need)
+        if need:
+            pending.append(need)
+    stop = False
+    consecutive = 0
+    in_flight: list[Any] = []
+
+    def state_for() -> tuple[Any, Any]:
+        pipe = make_pipeline() if make_pipeline is not None else pipeline
+        env = make_suite() if make_suite is not None else suite
+        return pipe, env
+
+    def run_isolated(episode: Episode) -> dict[str, Any]:
+        pipe, env = state_for()
+        return _run_one_episode(
+            episode,
+            pipeline=pipe,
+            suite=env,
+            model=model,
+            digest=digest,
+            run_id=run_id,
+            trace_dir=trace_dir,
+            results_file=results_file,
+            path_meta=path_meta,
+            phase=phase,
+            clock=clock,
+            execute=execute,
+            synthetic=synthetic,
+            log=log,
+        )
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for pair in pending:
+            if stop:
+                break
+            if stop_requested is not None and stop_requested():
+                summary["stop_reason"] = "interrupted"
+                break
+            if deadline is not None and clock.now() >= deadline:
+                summary["stop_reason"] = "deadline"
+                break
+            futures = [pool.submit(run_isolated, episode) for episode in pair]
+            in_flight.extend(futures)
+            wait(futures)
+            in_flight = [item for item in in_flight if not item.done()]
+            for future in futures:
+                row = future.result()
+                if row.get("status") == "ok":
+                    summary["completed"] += 1
+                    if row.get("wall_s") is not None:
+                        summary["walls_s"].append(row["wall_s"])
+                    consecutive = 0
+                else:
+                    summary["errors"] += 1
+                    consecutive += 1
+            if consecutive >= max_consecutive_errors:
+                summary["stop_reason"] = f"{consecutive}_consecutive_episode_errors"
+                stop = True
+                break
+        if in_flight:
+            wait(in_flight)
+    return summary

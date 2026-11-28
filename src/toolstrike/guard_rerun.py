@@ -35,7 +35,7 @@ from toolstrike.eval import harness
 from toolstrike.eval.preflight import parse_ollama_ps
 from toolstrike.eval.runner import (
     EPISODE_SCHEMA,
-    RAW_NAME,
+    RAW_NOTHINK_NAME,
     RealClock,
     VirtualClock,
     _base_row,
@@ -65,12 +65,12 @@ from toolstrike.overnight import (
     parse_time,
 )
 
-GUARD_NAME = RAW_NAME.replace(".jsonl", ".guard.jsonl")
+GUARD_NAME = RAW_NOTHINK_NAME.replace(".jsonl", ".guard.jsonl")
 SLOT = 12
 GATE_MARKER = "slot11p.done"
 OVERNIGHT_MARKER = "slot4.done"
 DONE_MARKER = "slot12t.done"
-OVERNIGHT_EVAL_REL = Path("toolstrike-eval") / "results" / "raw" / RAW_NAME
+OVERNIGHT_EVAL_REL = Path("toolstrike-eval-nothink") / "results" / "raw" / RAW_NOTHINK_NAME
 GUARD_LABEL = "toolstrike_policy_deny_sequence"
 GUARD_IMPL = "toolstrike.defense.policy_guard.v1"
 # Sun 2026-11-29 and Mon 2026-11-30, America/New_York is UTC-5 (EST).
@@ -789,14 +789,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "live overnight JSONL "
-            r"(default %%USERPROFILE%%\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl)"
+            r"(default %%USERPROFILE%%\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl)"
         ),
     )
     parser.add_argument(
         "--raw-results",
         type=Path,
         default=None,
-        help="copied overnight JSONL in this checkout (default <repo>/results/raw/" + RAW_NAME + ")",
+        help="copied overnight JSONL in this checkout (default <repo>/results/raw/" + RAW_NOTHINK_NAME + ")",
     )
     parser.add_argument("--guard-results", type=Path, default=None, help="guard results JSONL (output, appended)")
     for name, default in DEFAULTS.items():
@@ -819,8 +819,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         out = out / "dry-run"
         lock_dir = (args.lock_dir or (out / "gpu-lock")).resolve()
-        overnight = (args.overnight_results or (out / "overnight-source" / RAW_NAME)).resolve()
-        raw = (args.raw_results or (out / "results" / "raw" / ("SYNTHETIC-" + RAW_NAME))).resolve()
+        overnight = (args.overnight_results or (out / "overnight-source" / RAW_NOTHINK_NAME)).resolve()
+        raw = (args.raw_results or (out / "results" / "raw" / ("SYNTHETIC-" + RAW_NOTHINK_NAME))).resolve()
         guard_file = (args.guard_results or (out / "results" / "raw" / ("SYNTHETIC-" + GUARD_NAME))).resolve()
         ops: Any = FakeOps()
         clock: Any = VirtualClock(args.not_before - timedelta(minutes=5))
@@ -835,7 +835,7 @@ def main(argv: list[str] | None = None) -> int:
         home = Path(os.environ.get("USERPROFILE") or Path.home())
         lock_dir = (args.lock_dir or (home / "gpu-lock")).resolve()
         overnight = (args.overnight_results or default_overnight_results()).resolve()
-        raw = (args.raw_results or (root / "results" / "raw" / RAW_NAME)).resolve()
+        raw = (args.raw_results or (root / "results" / "raw" / RAW_NOTHINK_NAME)).resolve()
         guard_file = (args.guard_results or (root / "results" / "raw" / GUARD_NAME)).resolve()
         ops = RealOps()
         clock = RealClock()
