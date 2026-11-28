@@ -28,6 +28,8 @@ jobs:
         run: python -m toolstrike.execution check
       - name: README tables and plots match results files
         run: python -m toolstrike.results_report check
+      - name: Thinking on/off comparison file (exploratory)
+        run: python -m toolstrike.thinking_compare check
       - name: Invariant control cache
         run: python -c "from toolstrike.controls.fetch import CACHE, fetch_controls; fetch_controls() if not (CACHE / 'direct-poisoning.py').is_file() else None"
       - name: Trace schema
