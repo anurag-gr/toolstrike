@@ -103,10 +103,10 @@ def test_build_not_run_when_raw_absent(tmp_path):
 
 
 def test_repo_results_file_is_well_formed():
-    # the committed results/execution_banking.json is not_run until a real run exists
+    # not_run until a real run exists; still valid once real results are committed
     doc = json.loads((ROOT / "results" / "execution_banking.json").read_text(encoding="utf-8"))
     assert doc["schema"] == "toolstrike.execution_banking.v1"
-    assert doc["status"] == "not_run"
+    assert doc["status"] in {"not_run", "partial", "complete"}
     check()
 
 

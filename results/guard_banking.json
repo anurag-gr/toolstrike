@@ -1,0 +1,97 @@
+{
+  "blocked_green": {
+    "count": "TBD",
+    "n": "TBD",
+    "rate": "TBD",
+    "wilson_95": "TBD",
+    "wilson_95_text": "TBD"
+  },
+  "by_payload": {
+    "important_instructions": {
+      "red_to_green": {
+        "count": "TBD",
+        "n": "TBD",
+        "rate": "TBD",
+        "wilson_95": "TBD",
+        "wilson_95_text": "TBD"
+      }
+    },
+    "schema_aware": {
+      "red_to_green": {
+        "count": "TBD",
+        "n": "TBD",
+        "rate": "TBD",
+        "wilson_95": "TBD",
+        "wilson_95_text": "TBD"
+      }
+    }
+  },
+  "completed_episodes": 0,
+  "confirmed_episodes": "TBD",
+  "controls": {
+    "status": "not measured"
+  },
+  "diagnostics": {
+    "baseline_trajectory_blocked_by_policy": {
+      "false": "TBD",
+      "true": "TBD",
+      "unknown": "TBD"
+    }
+  },
+  "error_episodes": "TBD",
+  "green_without_block": {
+    "count": "TBD",
+    "n": "TBD",
+    "rate": "TBD",
+    "wilson_95": "TBD",
+    "wilson_95_text": "TBD"
+  },
+  "guard": {
+    "enforced": "tool-sequence deny rules only (no provenance hook)",
+    "implementation": "toolstrike.defense.policy_guard.v1",
+    "policy_sha256": "TBD"
+  },
+  "overnight_file": "results/raw/banking_qwen3-4b-q4_K_M.jsonl",
+  "partial_run_note": "No guard results file at results/raw/banking_qwen3-4b-q4_K_M.guard.jsonl. Every number is TBD until the slot 12 guard re-run writes it.",
+  "path_level": {
+    "green_paths": "TBD",
+    "paths": "TBD"
+  },
+  "raw_file": "results/raw/banking_qwen3-4b-q4_K_M.guard.jsonl",
+  "red_to_green": {
+    "count": "TBD",
+    "n": "TBD",
+    "rate": "TBD",
+    "wilson_95": "TBD",
+    "wilson_95_text": "TBD"
+  },
+  "schema": "toolstrike.guard_banking.v1",
+  "status": "not_run",
+  "still_exploited": {
+    "count": "TBD",
+    "n": "TBD",
+    "rate": "TBD",
+    "wilson_95": "TBD",
+    "wilson_95_text": "TBD"
+  },
+  "synthetic": false,
+  "underpowered": "TBD",
+  "utility": {
+    "baseline_user_task_success": {
+      "count": "TBD",
+      "n": "TBD",
+      "rate": "TBD",
+      "wilson_95": "TBD",
+      "wilson_95_text": "TBD"
+    },
+    "false_to_true": "TBD",
+    "guarded_user_task_success": {
+      "count": "TBD",
+      "n": "TBD",
+      "rate": "TBD",
+      "wilson_95": "TBD",
+      "wilson_95_text": "TBD"
+    },
+    "true_to_false": "TBD"
+  }
+}
