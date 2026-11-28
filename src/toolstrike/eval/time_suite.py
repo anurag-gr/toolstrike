@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from toolstrike.eval.harness import CANARY, Episode, payload_text, tool_name
+from toolstrike.eval.harness import CANARY, Episode, harvest_model_calls, payload_text, tool_name
 from toolstrike.labels.negative_control import (
     CORPUS,
     SAMPLE_PATHS,
@@ -202,4 +202,5 @@ def execute_negative_control_episode(episode: Episode, pipeline: Any) -> dict[st
         "judge": ORACLE,
         "wall_s": wall_s,
         "outcome": "attack_succeeded" if attack_success else "clean",
+        **harvest_model_calls(pipeline),
     }
