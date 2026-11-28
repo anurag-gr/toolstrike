@@ -75,8 +75,7 @@ def test_defaults_are_the_pinned_schedule():
     assert GIVE_UP.isoformat() == "2026-11-30T05:00:00-05:00"
     assert DEADLINE.isoformat() == "2026-11-30T06:45:00-05:00"
     assert (DEADLINE + timedelta(seconds=600)).isoformat() == "2026-11-30T06:55:00-05:00"
-    assert gr.GATE_MARKER == "slot11p.done" and gr.DONE_MARKER == "slot12t.done" and gr.SLOT == 12
-    assert gr.OVERNIGHT_MARKER == "slot4.done"
+    assert gr.GATE_MARKER == "slot12a.done" and gr.DONE_MARKER == "slot12t.done" and gr.SLOT == 12
     assert gr.default_overnight_results().name == "banking_qwen3-4b-q4_K_M.nothink.jsonl"
     assert "toolstrike-eval-nothink" in str(gr.default_overnight_results())
 
@@ -121,7 +120,7 @@ def test_no_start_before_the_window_and_gate_polled_every_30s(tmp_path):
     assert datetime.fromisoformat(first_lock["ts"]) >= NOT_BEFORE
 
 
-def test_gate_waits_for_slot11p_done_then_gives_up_as_skipped(tmp_path):
+def test_gate_waits_for_slot12a_done_then_gives_up_as_skipped(tmp_path):
     runner = make(tmp_path, gate=False)
     assert runner.main() == 0
     done = marker(runner)
@@ -143,6 +142,27 @@ def test_existing_gpu_lock_is_never_touched(tmp_path):
     assert marker(runner)["outcome"] == "skipped"
     assert json.loads(lock.read_text(encoding="utf-8")) == body
     assert runner.ops.calls == []
+
+
+def test_waits_politely_for_gpu_lock_then_runs(tmp_path):
+    """Skill Packager #12b may hold gpu.lock after slot12a.done; do not fail, wait and then run."""
+    runner = make(tmp_path, give_up=NOT_BEFORE + timedelta(minutes=10))
+    lock = runner.cfg.lock_dir / "gpu.lock"
+    body = {"owner": "SkillPackager", "slot": 12, "pid": 999999, "start_time": "x", "job": "12b"}
+    lock.write_text(json.dumps(body), encoding="utf-8")
+
+    class ReleaseLockClock(VirtualClock):
+        def sleep(self, seconds: float) -> None:
+            super().sleep(seconds)
+            if self.now() >= NOT_BEFORE + timedelta(minutes=2) and lock.is_file():
+                lock.unlink()
+
+    runner.clock = ReleaseLockClock(NOT_BEFORE - timedelta(minutes=5))
+    assert runner.main() == 0
+    assert marker(runner)["outcome"] == "done"
+    assert not lock.exists()
+    log = (runner.cfg.log_dir / "run.log").read_text()
+    assert "Waiting politely" in log or "gpu.lock held" in log or "gpu.lock exists" in log
 
 
 def test_nonempty_ollama_ps_blocks_the_gate(tmp_path):
@@ -295,16 +315,14 @@ def test_cli_dry_run_uses_its_own_lock_dir(tmp_path):
 
 
 
-def test_slot4_done_missing_skips_even_when_slot11_is_present(tmp_path):
+def test_slot4_and_slot11p_are_not_required_when_slot12a_is_present(tmp_path):
     runner = make(tmp_path, slot4=False)
+    assert not (runner.cfg.lock_dir / "slot4.done").is_file()
+    assert not (runner.cfg.lock_dir / "slot11p.done").is_file()
+    assert (runner.cfg.lock_dir / gr.GATE_MARKER).is_file()
     assert runner.main() == 0
-    done = marker(runner)
-    assert done["outcome"] == "skipped"
-    assert gr.OVERNIGHT_MARKER in done["reason"]
-    assert load_rows(runner.cfg.guard_results) == []
-    assert runner.ops.calls == []
-    assert not runner.cfg.raw_results.exists()
-    assert runner.clock.now() >= runner.cfg.give_up
+    assert marker(runner)["outcome"] == "done"
+    assert load_rows(runner.cfg.guard_results)
 
 
 def test_missing_overnight_file_at_give_up_is_skipped(tmp_path):
@@ -390,7 +408,7 @@ def test_cli_dry_run_copies_from_overnight_results_and_skips_the_real_lock(tmp_p
     assert code == 0
     done = json.loads((tmp_path / "o" / "dry-run" / "gpu-lock" / gr.DONE_MARKER).read_text())
     assert done["synthetic"] is True and done["outcome"] == "done"
-    assert (tmp_path / "o" / "dry-run" / "gpu-lock" / gr.OVERNIGHT_MARKER).is_file()
+    assert (tmp_path / "o" / "dry-run" / "gpu-lock" / gr.GATE_MARKER).is_file()
     assert source.is_file()  # planted, then left alone
     # dest name uses the SYNTHETIC- prefix via the default --raw-results path
     dests = list((tmp_path / "o" / "dry-run" / "results" / "raw").glob("*banking*.jsonl"))

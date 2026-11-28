@@ -12,15 +12,15 @@ It re-runs only the episodes the overnight run confirmed as exploited, with a de
 The overnight run (`overnight.ps1`, slots #3/#4) imports code from `toolstrike-eval`. Do not pull, check out or
 replace files in that folder, and do not apply this bundle into `toolstrike-eval`. Clone it into a **second folder**
 (`toolstrike-guard`, below) and leave `toolstrike-eval` alone. There is no manual copy of the overnight results:
-at gate time the script waits for `%USERPROFILE%\gpu-lock\slot4.done` and then copies
+at gate time the script waits for `%USERPROFILE%\gpu-lock\slot12a.done` and then copies
 `%USERPROFILE%\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl` into this checkout (a copy only; it never
 moves or modifies the source). You can finish the setup and even launch `-Detach` tonight; the process waits until
-Sun 6:00 AM and for both markers.
+Sun 6:00 AM and for `slot12a.done`.
 
 ## The command Anurag approves
 
 From the repo folder, in PowerShell, any time after the setup below (it waits by itself until Sun 6:00 AM, for
-`slot4.done` and for `slot11p.done`):
+`slot12a.done`):
 
 ```powershell
 cd $env:USERPROFILE\toolstrike-guard
@@ -45,7 +45,7 @@ py -3.12 -m venv .venv
 # 3. check (CPU only, makes no model call)
 .\.venv\Scripts\python.exe -m pytest -q
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\guard_rerun.ps1 -DryRun
-# No step 4. Do not copy the overnight results by hand. The script does that at gate time, after slot4.done exists.
+# No step 4. Do not copy the overnight results by hand. The script does that at gate time, after slot12a.done exists.
 ```
 
 `-DryRun` uses a mock model, a mock GPU, a virtual clock, its own lock folder and SYNTHETIC outcomes, and writes only
@@ -60,15 +60,13 @@ under `out\guard-rerun\dry-run` (its own SYNTHETIC overnight and guard files inc
    `qwen3:4b-q4_K_M` is installed with a digest starting `2bfd38a7daaf`. It never pulls. Paid-API keys are removed from
    its own environment. A refusal before 6:00 AM Sunday writes no `slot12t.done` (nothing has started); after that it does.
 3. **Start gate.** Not before **Sun 2026-11-29 6:00 AM**. From then it polls every 30 seconds until all hold:
-   (a) `%USERPROFILE%\gpu-lock\slot11p.done` exists (Skill Packager's job #11);
-   (b) `%USERPROFILE%\gpu-lock\slot4.done` exists (the overnight run finished);
-   (c) the overnight results file exists at `%USERPROFILE%\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl`
+   (a) `%USERPROFILE%\gpu-lock\slot12a.done` exists (the official think-off #12a run finished; override with repeatable `--gate-markers`);
+   (b) the overnight results file exists at `%USERPROFILE%\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl`
    (override with `--overnight-results`);
-   (d) there is no `gpu.lock`;
-   (e) `ollama ps` is empty (no model of any kind).
-   It always waits for `slot11p.done`, even if there turn out to be zero confirmed paths, so it never frees slot #13
-   early. **Give-up time: Mon 2026-11-30 5:00 AM** (a default; see QUESTIONS.md). If the gate is not met by then
-   (including a missing `slot4.done` or a missing overnight file) it writes `slot12t.done` with outcome `skipped` and
+   (c) there is no `gpu.lock` — if Skill Packager #12b holds the lock, this job waits politely and retries until give-up;
+   (d) `ollama ps` is empty (no model of any kind).
+   `slot11p.done` and `slot4.done` are not required. **Give-up time: Mon 2026-11-30 5:00 AM** (override with `--give-up` if #12a may still be running). If the gate is not met by then
+   (including a missing `slot12a.done` or a missing overnight file) it writes `slot12t.done` with outcome `skipped` and
    the reason, and exits 0 having loaded nothing.
 4. When the gate is met it takes `gpu.lock` (JSON `owner` ToolStrike, `slot` 12, pid, start time). It never deletes a lock
    it does not own and never clears a stale one. It then copies the overnight results file into
