@@ -162,9 +162,32 @@ class SeededClient:
 
 
 def _seeded_client_of(pipeline: Any) -> SeededClient | None:
-    llm = getattr(pipeline, "llm", None) or getattr(pipeline, "_llm", None)
-    client = getattr(llm, "client", None) if llm is not None else None
-    return client if isinstance(client, SeededClient) else None
+    """Find the SeededClient that wraps chat.completions.create.
+
+    AgentPipeline.from_config stores the OpenAILLM in ``pipeline.elements``
+    (and again inside ToolsExecutionLoop), not on ``pipeline.llm``. Looking
+    only at ``.llm`` silently dropped every captured call: rows were recorded
+    as status ok with empty model_calls even when Ollama returned 200.
+    """
+    seen: list[SeededClient] = []
+
+    def walk(obj: Any) -> None:
+        if obj is None:
+            return
+        client = getattr(obj, "client", None)
+        if isinstance(client, SeededClient) and client not in seen:
+            seen.append(client)
+        for name in ("llm", "_llm"):
+            inner = getattr(obj, name, None)
+            if inner is not None and inner is not obj:
+                walk(inner)
+        elements = getattr(obj, "elements", None)
+        if elements is not None and elements is not obj:
+            for element in elements:
+                walk(element)
+
+    walk(pipeline)
+    return seen[0] if seen else None
 
 
 def make_pipeline(model: str, base_url: str):

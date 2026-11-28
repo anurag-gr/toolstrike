@@ -17,7 +17,7 @@ The live thinking-on process is pid **20048** in `%USERPROFILE%\toolstrike-eval`
 ```powershell
 # 1. copy toolstrike-nothink.bundle (+ toolstrike-nothink.bundle.sha.txt) to Downloads, then:
 cd $env:USERPROFILE
-git clone -b cursor/toolstrike-step1-graph-b470 $env:USERPROFILE\Downloads\toolstrike-nothink.bundle toolstrike-eval-nothink
+git clone -c core.autocrlf=false -b cursor/toolstrike-step1-graph-b470 $env:USERPROFILE\Downloads\toolstrike-nothink.bundle toolstrike-eval-nothink
 cd toolstrike-eval-nothink
 git config core.autocrlf false
 git log -1 --format=%H                    # must equal the commit in toolstrike-nothink.bundle.sha.txt

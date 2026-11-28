@@ -184,6 +184,8 @@ def think_off_smoke_problems(
             tag = f"call {i} content contains <think> or hidden reasoning"
             if tag not in problems and "reply contained <think> tags or hidden reasoning text" not in problems:
                 problems.append(tag)
+    if not calls:
+        problems.append("no model calls recorded")
     values = [int(t) for t in tokens if isinstance(t, (int, float)) and t is not None]
     if not values:
         problems.append("no usage.completion_tokens recorded; cannot prove thinking is off")

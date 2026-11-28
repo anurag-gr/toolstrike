@@ -286,6 +286,7 @@ def test_workers_run_pairs_together_and_append_all_rows(tmp_path):
             "outcome": "clean",
             "completion_tokens": [3],
             "completion_tokens_total": 3,
+            "model_calls": [{"completion_tokens": 3, "text": "ok", "reasoning": None, "has_thinking": False}],
             "has_thinking": False,
         }
 
@@ -385,6 +386,7 @@ def test_think_off_smoke_fails_on_reasoning_think_tags_or_high_tokens():
 
     missing = think_off_smoke_problems(completion_tokens=[], has_thinking=False)
     assert any("cannot prove" in p for p in missing)
+    assert any("no model calls recorded" in p for p in missing)
 
 
 def test_create_sets_top_level_reasoning_effort_none_not_extra_body():
