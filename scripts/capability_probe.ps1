@@ -3,17 +3,19 @@
 #   (b) qwen3:8b thinking OFF
 # Rule: pick the fastest config with clean utility >= 40%. Tie -> 4b thinking-on.
 # Neither qualifies: no official H1 run. Auto-stop 75 minutes.
-# Gates: no gpu.lock, no toolstrike.STOP, empty ollama ps, no nvidia compute process.
+# Gates: no gpu.lock, no toolstrike.STOP, empty ollama ps, no nvidia compute process
+# (unless -AllowDisplayProcs, which ignores only dwm.exe and explorer.exe).
 # Takes gpu.lock, unloads 4B and confirms empty ps before loading 8B,
 # honors toolstrike.STOP (unload, release, write probe.paused, never deletes STOP),
 # writes %USERPROFILE%\gpu-lock\probe.done on finish, releases the lock.
-# Never pulls, never sets OLLAMA_HOST. Do not run until Anurag approves.
+# Never pulls, never sets OLLAMA_HOST.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\capability_probe.ps1 -DryRun
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\capability_probe.ps1 -Detach
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\capability_probe.ps1 -Detach -AllowDisplayProcs
 param(
   [switch]$DryRun,
   [switch]$Detach,
+  [switch]$AllowDisplayProcs,
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$Extra
 )
@@ -35,6 +37,7 @@ $env:PYTHONIOENCODING = "utf-8"
 
 $argList = @("-m", "toolstrike.capability_probe")
 if ($DryRun) { $argList += "--dry-run" }
+if ($AllowDisplayProcs) { $argList += "--allow-display-procs" }
 if ($Extra) { $argList += $Extra }
 
 if ($Detach -and -not $DryRun) {

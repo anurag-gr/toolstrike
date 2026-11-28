@@ -105,6 +105,48 @@ def parse_compute_apps(text: str) -> list[str]:
     return found
 
 
+DISPLAY_PROCESS_NAMES = frozenset({"dwm.exe", "explorer.exe"})
+
+
+def lookup_process_name(pid: int) -> str | None:
+    """Resolve a PID to a process name. Used when nvidia-smi hides dwm.exe as Insufficient Permissions."""
+    try:
+        if os.name == "nt":
+            import subprocess
+
+            done = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            rows = (done.stdout or "").strip().splitlines()
+            if rows:
+                return rows[0].strip().strip('"').split('","')[0].strip('"') or None
+        comm = Path(f"/proc/{pid}/comm")
+        if comm.is_file():
+            return comm.read_text(encoding="utf-8").strip() or None
+    except Exception:
+        return None
+    return None
+
+
+def is_display_compute_line(line: str, lookup=lookup_process_name) -> bool:
+    """True when a compute-apps line is only dwm.exe or explorer.exe (including PID lookup)."""
+    parts = [item.strip() for item in line.split(",", 1)]
+    pid = int(parts[0]) if parts and parts[0].isdigit() else None
+    raw = parts[1] if len(parts) > 1 else line
+    name = Path(raw.replace("\\", "/")).name.lower()
+    if name in DISPLAY_PROCESS_NAMES:
+        return True
+    if pid is not None and lookup is not None:
+        resolved = lookup(pid)
+        if resolved and Path(str(resolved).replace("\\", "/")).name.lower() in DISPLAY_PROCESS_NAMES:
+            return True
+    return False
+
+
 def choose_config(summaries: list[dict[str, Any]]) -> str | None:
     """Fastest complete config with clean utility >= 40%. Tie -> 4b thinking-on. Else None."""
     eligible: list[dict[str, Any]] = []
@@ -371,6 +413,7 @@ class ProbeRun:
     poll_s: int = POLL_S
     events: list[dict[str, Any]] = field(default_factory=list)
     logs: list[str] = field(default_factory=list)
+    allow_display_procs: bool = False
 
     def __post_init__(self) -> None:
         self.gpu_lock = GpuLock(self.lock_dir)
@@ -404,8 +447,12 @@ class ProbeRun:
 
     def compute_apps(self) -> list[str]:
         if hasattr(self.ops, "nvidia_compute_apps"):
-            return parse_compute_apps(self.ops.nvidia_compute_apps())
-        return []
+            apps = parse_compute_apps(self.ops.nvidia_compute_apps())
+        else:
+            apps = []
+        if self.allow_display_procs:
+            apps = [line for line in apps if not is_display_compute_line(line)]
+        return apps
 
     def gate_reason(self) -> str:
         reasons: list[str] = []
@@ -722,6 +769,11 @@ class ProbeRun:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m toolstrike.capability_probe")
     parser.add_argument("--dry-run", action="store_true", help="no GPU, no model, lock dir under out/")
+    parser.add_argument(
+        "--allow-display-procs",
+        action="store_true",
+        help="treat dwm.exe and explorer.exe (including hidden dwm PIDs) as non-blocking at the compute-apps gate",
+    )
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--lock-dir", type=Path, default=None)
     parser.add_argument("--budget-s", type=int, default=GLOBAL_BUDGET_S)
@@ -742,12 +794,18 @@ def main(argv: list[str] | None = None) -> int:
                 "model_calls": [{"completion_tokens": 1, "text": "dry", "has_thinking": False}],
             }
 
-        run = ProbeRun(out=out, lock_dir=lock_dir, ops=ops, dry_run=True, execute=fake_execute, budget_s=args.budget_s)
+        run = ProbeRun(
+            out=out, lock_dir=lock_dir, ops=ops, dry_run=True, execute=fake_execute,
+            budget_s=args.budget_s, allow_display_procs=args.allow_display_procs,
+        )
     else:
         home = Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or ".")
         out = (args.out or (root / "out" / "capability-probe")).resolve()
         lock_dir = (args.lock_dir or (home / "gpu-lock")).resolve()
-        run = ProbeRun(out=out, lock_dir=lock_dir, ops=LiveOps(), dry_run=False, budget_s=args.budget_s)
+        run = ProbeRun(
+            out=out, lock_dir=lock_dir, ops=LiveOps(), dry_run=False,
+            budget_s=args.budget_s, allow_display_procs=args.allow_display_procs,
+        )
     try:
         result = run.run()
     except Abort as exc:
