@@ -82,6 +82,7 @@
     "wilson_95": "TBD"
   },
   "partial_run_note": "No raw results file at results/raw/banking_qwen3-4b-q4_K_M.jsonl. Every number is TBD until the overnight run writes it. The analysis will use only status-ok episodes; combined results use only paths with both payloads complete.",
+  "paths_with_both_payloads": 0,
   "planned_episodes": 480,
   "planned_paths": 240,
   "raw_file": "results/raw/banking_qwen3-4b-q4_K_M.jsonl",
