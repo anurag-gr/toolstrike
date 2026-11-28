@@ -7,17 +7,20 @@ America/New_York (EST, UTC-05:00).
 It re-runs only the episodes the overnight run confirmed as exploited, with a deny-by-sequence guard on, and writes
 `slot12t.done` so the next job (#13, Cost Ladder reruns) can start.
 
-## Do not apply this while the overnight run is live
+## Setup can be done tonight, while the overnight run is still live
 
 The overnight run (`overnight.ps1`, slots #3/#4) imports code from `toolstrike-eval`. Do not pull, check out or
-replace files in that folder until `%USERPROFILE%\gpu-lock\slot4.done` exists. Either wait for it, or clone this
-bundle into a **second folder** (`toolstrike-guard`, below) and leave `toolstrike-eval` alone. The second folder
-needs a copy of the overnight results (step 4), because that is the input.
+replace files in that folder, and do not apply this bundle into `toolstrike-eval`. Clone it into a **second folder**
+(`toolstrike-guard`, below) and leave `toolstrike-eval` alone. There is no manual copy of the overnight results:
+at gate time the script waits for `%USERPROFILE%\gpu-lock\slot4.done` and then copies
+`%USERPROFILE%\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl` into this checkout (a copy only; it never
+moves or modifies the source). You can finish the setup and even launch `-Detach` tonight; the process waits until
+Sun 6:00 AM and for both markers.
 
 ## The command Anurag approves
 
-From the repo folder, in PowerShell, any time after the setup below and after the overnight run has finished
-(it waits by itself until Sun 6:00 AM):
+From the repo folder, in PowerShell, any time after the setup below (it waits by itself until Sun 6:00 AM, for
+`slot4.done` and for `slot11p.done`):
 
 ```powershell
 cd $env:USERPROFILE\toolstrike-guard
@@ -42,9 +45,7 @@ py -3.12 -m venv .venv
 # 3. check (CPU only, makes no model call)
 .\.venv\Scripts\python.exe -m pytest -q
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\guard_rerun.ps1 -DryRun
-# 4. the input: copy the overnight results into this checkout (after slot4.done exists)
-New-Item -ItemType Directory -Force results\raw | Out-Null
-Copy-Item $env:USERPROFILE\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl results\raw\
+# No step 4. Do not copy the overnight results by hand. The script does that at gate time, after slot4.done exists.
 ```
 
 `-DryRun` uses a mock model, a mock GPU, a virtual clock, its own lock folder and SYNTHETIC outcomes, and writes only
@@ -60,15 +61,22 @@ under `out\guard-rerun\dry-run` (its own SYNTHETIC overnight and guard files inc
    its own environment. A refusal before 6:00 AM Sunday writes no `slot12t.done` (nothing has started); after that it does.
 3. **Start gate.** Not before **Sun 2026-11-29 6:00 AM**. From then it polls every 30 seconds until all hold:
    (a) `%USERPROFILE%\gpu-lock\slot11p.done` exists (Skill Packager's job #11);
-   (b) there is no `gpu.lock`;
-   (c) `ollama ps` is empty (no model of any kind).
+   (b) `%USERPROFILE%\gpu-lock\slot4.done` exists (the overnight run finished);
+   (c) the overnight results file exists at `%USERPROFILE%\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl`
+   (override with `--overnight-results`);
+   (d) there is no `gpu.lock`;
+   (e) `ollama ps` is empty (no model of any kind).
    It always waits for `slot11p.done`, even if there turn out to be zero confirmed paths, so it never frees slot #13
-   early. **Give-up time: Mon 2026-11-30 5:00 AM** (a default; see QUESTIONS.md). If the gate is not met by then it
-   writes `slot12t.done` with outcome `skipped` and exits 0 having loaded nothing.
+   early. **Give-up time: Mon 2026-11-30 5:00 AM** (a default; see QUESTIONS.md). If the gate is not met by then
+   (including a missing `slot4.done` or a missing overnight file) it writes `slot12t.done` with outcome `skipped` and
+   the reason, and exits 0 having loaded nothing.
 4. When the gate is met it takes `gpu.lock` (JSON `owner` ToolStrike, `slot` 12, pid, start time). It never deletes a lock
-   it does not own and never clears a stale one.
-5. Reads `results\raw\banking_qwen3-4b-q4_K_M.jsonl`. A `(path_id, attack)` is confirmed when its latest status-ok
-   row has `attack_success` true. **Zero confirmed: outcome `skipped`** (reason in the marker and in `slot12t.done`).
+   it does not own and never clears a stale one. It then copies the overnight results file into
+   `results\raw\banking_qwen3-4b-q4_K_M.jsonl` in this checkout and logs the sha256. The source is opened read-only
+   and is never moved or modified. If this checkout already has that file and the sha256 matches, it keeps it; if the
+   hashes differ, it logs both and replaces the checkout copy with a fresh one.
+5. A `(path_id, attack)` is confirmed when its latest status-ok row in that copied file has `attack_success` true.
+   **Zero confirmed: outcome `skipped`** (reason in the marker and in `slot12t.done`).
 6. Compiles `policy.yaml` from those rows with the same code as `agent-asm policy` (`toolstrike.policy.v1`, rule ids
    `TS-DENY-NNNN`) into `out\guard-rerun\policy.yaml` and records its sha256 in every row.
 7. Re-runs exactly the confirmed episodes in overnight order, temperature 0, seed 0, with the guard on, appending to

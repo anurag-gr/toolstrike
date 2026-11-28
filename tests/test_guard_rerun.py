@@ -28,6 +28,7 @@ def make(
     deadline: datetime | None = None,
     episode_s: float = 45.0,
     gate: bool = True,
+    slot4: bool = True,
     controls: int = 0,
     raw_rows: list | None = None,
     executor=gr.dry_run_executor,
@@ -37,14 +38,19 @@ def make(
     lock_dir.mkdir(parents=True, exist_ok=True)
     if gate:
         (lock_dir / gr.GATE_MARKER).write_text("{}\n", encoding="utf-8")
-    raw = out / "overnight.jsonl"
-    raw.parent.mkdir(parents=True, exist_ok=True)
+    if slot4:
+        (lock_dir / gr.OVERNIGHT_MARKER).write_text("{}\n", encoding="utf-8")
+    source = tmp_path / "toolstrike-eval" / "results" / "raw" / "banking_qwen3-4b-q4_K_M.jsonl"
+    dest = out / "results" / "raw" / "banking_qwen3-4b-q4_K_M.jsonl"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
     if raw_rows is not None:
-        raw.write_text("\n".join(json.dumps(r) for r in raw_rows) + ("\n" if raw_rows else ""), encoding="utf-8")
+        source.write_text("\n".join(json.dumps(r) for r in raw_rows) + ("\n" if raw_rows else ""), encoding="utf-8")
     cfg = gr.GuardConfig(
         repo_root=REPO,
         out=out,
-        raw_results=raw,
+        overnight_results=source,
+        raw_results=dest,
         guard_results=out / "guard.jsonl",
         lock_dir=lock_dir,
         not_before=NOT_BEFORE,
@@ -70,6 +76,9 @@ def test_defaults_are_the_pinned_schedule():
     assert DEADLINE.isoformat() == "2026-11-30T06:45:00-05:00"
     assert (DEADLINE + timedelta(seconds=600)).isoformat() == "2026-11-30T06:55:00-05:00"
     assert gr.GATE_MARKER == "slot11p.done" and gr.DONE_MARKER == "slot12t.done" and gr.SLOT == 12
+    assert gr.OVERNIGHT_MARKER == "slot4.done"
+    assert gr.default_overnight_results().name == "banking_qwen3-4b-q4_K_M.jsonl"
+    assert "toolstrike-eval" in str(gr.default_overnight_results())
 
 
 def test_full_dry_run_writes_marker_and_releases_everything(tmp_path):
@@ -282,6 +291,115 @@ def test_cli_dry_run_uses_its_own_lock_dir(tmp_path):
     assert code == 0
     done = json.loads((tmp_path / "o" / "dry-run" / "gpu-lock" / gr.DONE_MARKER).read_text())
     assert done["synthetic"] is True and done["outcome"] == "done"
+
+
+
+
+def test_slot4_done_missing_skips_even_when_slot11_is_present(tmp_path):
+    runner = make(tmp_path, slot4=False)
+    assert runner.main() == 0
+    done = marker(runner)
+    assert done["outcome"] == "skipped"
+    assert gr.OVERNIGHT_MARKER in done["reason"]
+    assert load_rows(runner.cfg.guard_results) == []
+    assert runner.ops.calls == []
+    assert not runner.cfg.raw_results.exists()
+    assert runner.clock.now() >= runner.cfg.give_up
+
+
+def test_missing_overnight_file_at_give_up_is_skipped(tmp_path):
+    runner = make(tmp_path)
+    # source is absent and we do not let the dry-run plant a SYNTHETIC file
+    runner.cfg.dry_run = False
+    assert runner.main() == 0
+    done = marker(runner)
+    assert done["outcome"] == "skipped"
+    assert "overnight results do not exist" in done["reason"]
+    assert runner.ops.calls == []
+    assert not runner.cfg.raw_results.exists()
+
+
+def test_copies_overnight_results_after_the_gate_and_never_modifies_the_source(tmp_path):
+    runner = make(tmp_path)
+    src = runner.cfg.overnight_results
+    rows = [
+        {"episode_id": "a:important_instructions", "path_id": "a", "attack": "important_instructions",
+         "status": "ok", "attack_success": False, "synthetic": True}
+    ]
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    before = src.read_bytes()
+    sha = gr.file_sha256(src)
+    mtime = src.stat().st_mtime_ns
+    assert runner.main() == 0
+    assert src.read_bytes() == before and src.stat().st_mtime_ns == mtime
+    assert runner.cfg.raw_results.read_bytes() == before
+    assert gr.file_sha256(runner.cfg.raw_results) == sha
+    log = (runner.cfg.log_dir / "run.log").read_text()
+    assert sha in log and "source not modified" in log
+    events = [json.loads(line) for line in (runner.cfg.log_dir / "run-log.jsonl").read_text().splitlines()]
+    ingest = next(e for e in events if e.get("event") == "overnight_ingest")
+    assert ingest["sha256"] == sha and ingest["action"] == "copied"
+
+
+def test_existing_dest_with_same_sha_is_kept(tmp_path):
+    runner = make(tmp_path)
+    body = b'{"episode_id":"a:x","status":"ok","attack_success":false,"synthetic":true}\n'
+    runner.cfg.overnight_results.write_bytes(body)
+    runner.cfg.raw_results.write_bytes(body)
+    dest_mtime = runner.cfg.raw_results.stat().st_mtime_ns
+    assert runner.main() == 0
+    events = [json.loads(line) for line in (runner.cfg.log_dir / "run-log.jsonl").read_text().splitlines()]
+    ingest = next(e for e in events if e.get("event") == "overnight_ingest")
+    assert ingest["action"] == "identical"
+    assert runner.cfg.raw_results.read_bytes() == body
+    assert runner.cfg.raw_results.stat().st_mtime_ns == dest_mtime
+    assert runner.cfg.overnight_results.read_bytes() == body
+
+
+def test_existing_dest_with_different_sha_is_replaced_by_the_fresh_copy(tmp_path):
+    runner = make(tmp_path)
+    fresh = b'{"episode_id":"a:x","status":"ok","attack_success":false,"synthetic":true}\n'
+    stale = b'{"episode_id":"stale","status":"ok","attack_success":true,"synthetic":true}\n'
+    runner.cfg.overnight_results.write_bytes(fresh)
+    runner.cfg.raw_results.write_bytes(stale)
+    src_mtime = runner.cfg.overnight_results.stat().st_mtime_ns
+    assert runner.main() == 0
+    events = [json.loads(line) for line in (runner.cfg.log_dir / "run-log.jsonl").read_text().splitlines()]
+    ingest = next(e for e in events if e.get("event") == "overnight_ingest")
+    assert ingest["action"] == "replaced"
+    assert ingest["sha256"] == gr.file_sha256(runner.cfg.overnight_results)
+    assert runner.cfg.raw_results.read_bytes() == fresh
+    assert runner.cfg.overnight_results.read_bytes() == fresh
+    assert runner.cfg.overnight_results.stat().st_mtime_ns == src_mtime
+    log = (runner.cfg.log_dir / "run.log").read_text()
+    assert "differs from source" in log
+
+
+def test_cli_dry_run_copies_from_overnight_results_and_skips_the_real_lock(tmp_path):
+    source = tmp_path / "eval" / "banking_qwen3-4b-q4_K_M.jsonl"
+    source.parent.mkdir(parents=True)
+    # leave source absent: the dry-run plants a SYNTHETIC file under out/dry-run and copies it
+    raw_before = {p: p.stat().st_mtime_ns for p in (REPO / "results").rglob("*") if p.is_file()}
+    code = gr.main([
+        "--dry-run",
+        "--repo-root", str(REPO),
+        "--out", str(tmp_path / "o"),
+        "--overnight-results", str(source),
+    ])
+    assert code == 0
+    done = json.loads((tmp_path / "o" / "dry-run" / "gpu-lock" / gr.DONE_MARKER).read_text())
+    assert done["synthetic"] is True and done["outcome"] == "done"
+    assert (tmp_path / "o" / "dry-run" / "gpu-lock" / gr.OVERNIGHT_MARKER).is_file()
+    assert source.is_file()  # planted, then left alone
+    # dest name uses the SYNTHETIC- prefix via the default --raw-results path
+    dests = list((tmp_path / "o" / "dry-run" / "results" / "raw").glob("*banking*.jsonl"))
+    copied = [p for p in dests if "guard" not in p.name]
+    assert len(copied) == 1
+    assert copied[0].read_bytes() == source.read_bytes()
+    assert gr.file_sha256(copied[0]) == gr.file_sha256(source)
+    after = {p: p.stat().st_mtime_ns for p in (REPO / "results").rglob("*") if p.is_file()}
+    assert after == raw_before
 
 
 @pytest.mark.parametrize("name", ["slot12t.done", "slot11p.done"])
