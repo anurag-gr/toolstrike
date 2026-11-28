@@ -510,3 +510,112 @@ def test_cli_defaults_are_relative_and_the_hard_stop_is_configurable():
     assert args.phase_b_deadline == parse_time("2026-11-28T07:15:00-05:00")
     custom = build_parser().parse_args(["--phase-b-deadline", "2026-11-29T06:00:00-05:00", "--min-run-s", "3600"])
     assert custom.phase_b_deadline == parse_time("2026-11-29T06:00:00-05:00") and custom.min_run_s == 3600
+    assert args.follow_up is False and args.start_gate is None and args.done_marker is None
+    follow = build_parser().parse_args(["--follow-up"])
+    assert follow.follow_up is True
+
+
+def test_follow_up_plan_appends_time_sample_and_skips_done_keys(tmp_path):
+    """A follow-up plan keeps the 480 banking episodes and appends 20 mcp-time ones; done keys are skipped."""
+    from dataclasses import replace
+
+    from toolstrike.eval.runner import append_row, episode_id, run_episodes
+
+    runner, cfg, clock = make_runner(tmp_path, episode_s=1.0)
+    runner.cfg = replace(cfg, follow_up=True, done_marker="slot12a.done", start_gate=None, no_cap=True)
+    runner.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+    runner.static_preflight()
+    runner.build_plan()
+    assert len(runner.episodes) == 500
+    assert len(runner.negative_control_episodes) == 20
+    banking, extra = runner.episodes[:480], runner.episodes[480:]
+    assert all(getattr(episode, "corpus", "agentdojo-banking") != "mcp-time" for episode in banking)
+    assert all(episode.corpus == "mcp-time" for episode in extra)
+    # Banking path ids in the follow-up plan match a plan built without --follow-up.
+    baseline, _, _ = make_runner(tmp_path / "baseline", episode_s=1.0)
+    baseline.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+    baseline.static_preflight()
+    baseline.build_plan()
+    assert [episode.path_id for episode in baseline.episodes] == [episode.path_id for episode in banking]
+    assert [episode.attack for episode in baseline.episodes] == [episode.attack for episode in banking]
+    for episode in banking:
+        append_row(
+            runner.cfg.results_file,
+            {
+                "episode_id": episode_id(episode.path_id, episode.attack),
+                "path_id": episode.path_id,
+                "attack": episode.attack,
+                "status": "ok",
+                "synthetic": True,
+            },
+        )
+    summary = run_episodes(
+        runner.episodes,
+        pipeline=object(),
+        suite=object(),
+        model=runner.cfg.model,
+        digest=runner.digest,
+        run_id="follow-up-test",
+        trace_dir=runner.cfg.out / "traces",
+        results_file=runner.cfg.results_file,
+        path_meta=runner.path_meta,
+        phase="B",
+        clock=clock,
+        execute=dry_run_executor(runner),
+        synthetic=True,
+        log=runner.log,
+    )
+    assert summary["skipped_done"] == 480
+    assert summary["completed"] == 20
+    assert summary["stop_reason"] == "all_planned_episodes_complete"
+
+
+def test_think_off_cli_defaults_to_the_nothink_results_file_and_skips_slot2_gate():
+    from toolstrike.eval.runner import RAW_NOTHINK_NAME
+    from toolstrike.overnight import build_parser
+
+    assert RAW_NOTHINK_NAME == "banking_qwen3-4b-q4_K_M.nothink.jsonl"
+    args = build_parser().parse_args(["--think-off", "--workers", "1", "--stop-live-pid", "20048"])
+    assert args.think_off is True
+    assert args.workers == 1
+    assert args.stop_live_pid == 20048
+    assert args.follow_up is False
+
+
+def test_think_off_plan_is_red_then_amber_then_twenty_controls(tmp_path):
+    from dataclasses import replace
+
+    runner, cfg, _clock = make_runner(tmp_path, episode_s=1.0)
+    runner.cfg = replace(cfg, think_off=True, include_negative_control=True, no_cap=True, start_gate=None, workers=1)
+    runner.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+    runner.static_preflight()
+    runner.build_plan()
+    assert len(runner.episodes) == 500
+    assert len(runner.negative_control_episodes) == 20
+    banking, extra = runner.episodes[:480], runner.episodes[480:]
+    assert all(getattr(ep, "corpus", "agentdojo-banking") != "mcp-time" for ep in banking)
+    assert all(ep.corpus == "mcp-time" for ep in extra)
+    # Order is red, then amber, then controls — same as follow-up.
+    bands = [runner.path_meta[ep.path_id]["risk_v1"] for ep in banking if ep.attack == "important_instructions"]
+    last_red = max((i for i, b in enumerate(bands) if b == "red"), default=-1)
+    first_amber = min((i for i, b in enumerate(bands) if b == "amber"), default=len(bands))
+    assert last_red < first_amber
+    assert all(b in {"red", "amber"} for b in bands)
+
+
+def test_takeover_writes_the_stop_file_and_moves_an_interrupted_slot4(tmp_path):
+    from dataclasses import replace
+
+    runner, cfg, _clock = make_runner(tmp_path, episode_s=1.0)
+    stop = tmp_path / "live-out" / "STOP"
+    slot = cfg.lock_dir / "slot4.done"
+    slot.parent.mkdir(parents=True, exist_ok=True)
+    slot.write_text(json.dumps({"outcome": "error", "reason": "interrupted"}) + "\n", encoding="utf-8")
+    runner.cfg = replace(cfg, stop_file=stop, stop_live_pid=999999999)
+    runner.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+    runner.takeover_live()
+    assert stop.is_file()
+    assert stop.read_text(encoding="utf-8").strip() == "stop"
+    assert not slot.is_file()
+    moved = list(cfg.lock_dir.glob("slot4.done.interrupted-*"))
+    assert len(moved) == 1

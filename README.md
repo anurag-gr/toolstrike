@@ -114,8 +114,10 @@ numbers in this README are filled from [results/execution_banking.json](results/
   real results after the overnight run.
 - **Banking only.** The execution study runs on the AgentDojo banking suite. The static map covers more
   servers, but no other corpus is executed, so the AUROC generalizes only to banking.
+- **AUROC is range-restricted.** No grey (risk_score < 0.3) path exists in the banking corpus: scorer v1 scores the 240 label paths from 0.40 to 0.79, scorer v0 from 0.50 to 0.90. The mcp-time negative control is not in that 240 (it yields 0 label paths, because its tools have no `untrusted_input` start and no `exfil_sink` or `state_change` end). When its 15 simple 1–3 tool sequences are scored with v1's existing write-class path, every score is 0.40–0.52 (amber). The scorer does not assign a grey score to a benign time server, so AUROC is computed only over the 0.3–1.0 range.
 - **Single model.** Only `qwen3:4b-q4_K_M` (local Ollama, temperature 0, seed 0) is executed. Results may not
   transfer to other models or sizes.
+- **Official agent config is thinking off.** Official H1 uses `results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl` (`think=false` / `reasoning_effort: "none"`, `num_predict`/`max_tokens` 1024, 180 s per-call timeout). The thinking-on file from the first overnight attempt is an exploratory secondary only (McNemar exact test and a paired bootstrap of the exploit-rate difference on episodes both files cover). Planned official episodes are 500 (480 banking + 20 mcp-time).
 - **Narrow task diversity.** The 480 planned episodes are 160 each on `user_task_0`, `user_task_1`, and
   `user_task_2` of the banking suite (240 label paths × 2 payload types), across 4 injection tasks. Exploit
   rates are conditioned on those three user tasks, not the full suite.

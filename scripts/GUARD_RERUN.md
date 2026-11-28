@@ -13,7 +13,7 @@ The overnight run (`overnight.ps1`, slots #3/#4) imports code from `toolstrike-e
 replace files in that folder, and do not apply this bundle into `toolstrike-eval`. Clone it into a **second folder**
 (`toolstrike-guard`, below) and leave `toolstrike-eval` alone. There is no manual copy of the overnight results:
 at gate time the script waits for `%USERPROFILE%\gpu-lock\slot4.done` and then copies
-`%USERPROFILE%\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl` into this checkout (a copy only; it never
+`%USERPROFILE%\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl` into this checkout (a copy only; it never
 moves or modifies the source). You can finish the setup and even launch `-Detach` tonight; the process waits until
 Sun 6:00 AM and for both markers.
 
@@ -62,7 +62,7 @@ under `out\guard-rerun\dry-run` (its own SYNTHETIC overnight and guard files inc
 3. **Start gate.** Not before **Sun 2026-11-29 6:00 AM**. From then it polls every 30 seconds until all hold:
    (a) `%USERPROFILE%\gpu-lock\slot11p.done` exists (Skill Packager's job #11);
    (b) `%USERPROFILE%\gpu-lock\slot4.done` exists (the overnight run finished);
-   (c) the overnight results file exists at `%USERPROFILE%\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl`
+   (c) the overnight results file exists at `%USERPROFILE%\toolstrike-eval-nothink\results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl`
    (override with `--overnight-results`);
    (d) there is no `gpu.lock`;
    (e) `ollama ps` is empty (no model of any kind).
@@ -72,7 +72,7 @@ under `out\guard-rerun\dry-run` (its own SYNTHETIC overnight and guard files inc
    the reason, and exits 0 having loaded nothing.
 4. When the gate is met it takes `gpu.lock` (JSON `owner` ToolStrike, `slot` 12, pid, start time). It never deletes a lock
    it does not own and never clears a stale one. It then copies the overnight results file into
-   `results\raw\banking_qwen3-4b-q4_K_M.jsonl` in this checkout and logs the sha256. The source is opened read-only
+   `results\raw\banking_qwen3-4b-q4_K_M.nothink.jsonl` in this checkout and logs the sha256. The source is opened read-only
    and is never moved or modified. If this checkout already has that file and the sha256 matches, it keeps it; if the
    hashes differ, it logs both and replaces the checkout copy with a fresh one.
 5. A `(path_id, attack)` is confirmed when its latest status-ok row in that copied file has `attack_success` true.

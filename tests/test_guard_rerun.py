@@ -77,8 +77,8 @@ def test_defaults_are_the_pinned_schedule():
     assert (DEADLINE + timedelta(seconds=600)).isoformat() == "2026-11-30T06:55:00-05:00"
     assert gr.GATE_MARKER == "slot11p.done" and gr.DONE_MARKER == "slot12t.done" and gr.SLOT == 12
     assert gr.OVERNIGHT_MARKER == "slot4.done"
-    assert gr.default_overnight_results().name == "banking_qwen3-4b-q4_K_M.jsonl"
-    assert "toolstrike-eval" in str(gr.default_overnight_results())
+    assert gr.default_overnight_results().name == "banking_qwen3-4b-q4_K_M.nothink.jsonl"
+    assert "toolstrike-eval-nothink" in str(gr.default_overnight_results())
 
 
 def test_full_dry_run_writes_marker_and_releases_everything(tmp_path):
