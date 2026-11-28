@@ -65,6 +65,11 @@ DEFAULTS = {
 }
 MIN_RUN_S = 6300  # 1 h 45 min: the shortest phase B window that is still worth a start (07:15 - 05:30)
 PHASE_A_BUDGET_S = 1800  # no new smoke episode starts later than this after the phase A lock is taken
+# Fallback #12a (if the tonight think-off relaunch is not approved by 7 AM ET Sat).
+SLOT12A_START = "2026-11-28T20:00:00-05:00"
+SLOT12A_DEADLINE = "2026-11-30T07:00:00-05:00"
+SLOT12A_DONE = "slot12a.done"
+SLOT12A_GATE = "slot11p.done"  # OR idle (no gpu.lock and empty ollama ps)
 
 
 class Abort(Exception):
@@ -325,6 +330,8 @@ class Config:
     stop_live_pid: int | None = None
     stop_file: Path | None = None
     start_gate: str | None = "slot2.done"  # None: start when the lock is free and ollama ps is empty
+    gate_markers: list[str] = field(default_factory=list)
+    allow_idle_gate: bool = False  # if True, gate_markers are OR'd with idle (no lock, empty ps)
     done_marker: str = "slot4.done"
     log_dir: Path = field(default_factory=lambda: Path("."))
 
@@ -540,11 +547,31 @@ class Runner:
                 raise KeyboardInterrupt
             self.clock.sleep(min(self.cfg.poll_s, remaining))
 
+    def _start_markers_ok(self, *, require_slot2: bool) -> bool:
+        """True when the optional/required start markers do not block the gate.
+
+        ``gate_markers`` (from --gate-marker, repeatable) are OR'd with the idle
+        rule when ``allow_idle_gate`` is set: any listed marker is enough, and
+        if none exist the run may still start once gpu.lock is absent and
+        ``ollama ps`` is empty. Those two conditions are always checked
+        separately in ``_gate_reason``. A legacy ``start_gate`` (slot2.done)
+        is still required when it is set and idle is not allowed.
+        """
+        if self.cfg.gate_markers:
+            if any((self.cfg.lock_dir / name).is_file() for name in self.cfg.gate_markers):
+                return True
+            return self.cfg.allow_idle_gate
+        gate = self.cfg.start_gate
+        if require_slot2 and gate:
+            return (self.cfg.lock_dir / gate).is_file()
+        return True
+
     def _gate_reason(self, *, require_slot2: bool) -> str:
         reasons: list[str] = []
-        gate = self.cfg.start_gate
-        if require_slot2 and gate and not (self.cfg.lock_dir / gate).is_file():
-            reasons.append(f"missing {self.cfg.lock_dir / gate}")
+        if not self._start_markers_ok(require_slot2=require_slot2):
+            names = self.cfg.gate_markers or ([self.cfg.start_gate] if self.cfg.start_gate else [])
+            listed = ", ".join(names) if names else "start marker"
+            reasons.append(f"missing {listed}")
         if self.gpu_lock.path.exists():
             reasons.append(f"gpu.lock exists: {_read_json(self.gpu_lock.path)}")
         loaded = parse_ollama_ps(self.ops.ollama_ps())
@@ -868,12 +895,28 @@ class Runner:
         stop_reason = "already_complete"
         done = load_done(cfg.results_file)
         need = [e for e in self.smoke_episodes if f"{e.path_id}:{e.attack}" not in done]
+        prior = None
+        if not need and self.smoke_episodes:
+            prior = evaluate_smoke(
+                cfg.results_file, self.smoke_episodes, digest_prefix=cfg.digest_prefix, trace_dir=trace_dir
+            )
+        smoke_passed = bool(prior and prior.get("passed"))
         cmd = (
             f"agent-asm run --model {cfg.model} --paths {cfg.out / 'plan' / 'map-v1' / 'paths.json'} "
             f"--order red-first --limit 2 --results-file {cfg.results_file}"
         )
-        self.event("phase_a", equivalent_command=cmd, episodes=len(self.smoke_episodes), still_to_run=len(need))
-        if need or not cfg.skip_phase_a_if_done:
+        self.event(
+            "phase_a",
+            equivalent_command=cmd,
+            episodes=len(self.smoke_episodes),
+            still_to_run=len(need),
+            prior_smoke_passed=smoke_passed,
+        )
+        # Fresh results file (or a file whose existing smoke fails the think-off
+        # checks): always run the hard-fail 4-episode smoke first. --follow-up
+        # may skip only when *this* file already has a passing think-off smoke.
+        rerun_failed = bool(prior and not prior.get("passed"))
+        if need or rerun_failed or not cfg.skip_phase_a_if_done:
             self.wait_for_phase_a_gate()
             assert self.phase_a_deadline is not None
             self.arm_watchdog(self.phase_a_deadline)
@@ -898,6 +941,7 @@ class Runner:
                 log=self.log,
                 workers=cfg.workers,
                 make_pipeline=(lambda: self.ops.make_pipeline(cfg.model)) if cfg.workers > 1 else None,
+                skip_done=not rerun_failed,
             )
             self.disarm_watchdog()
             self.event("phase_a_run", **summary)
@@ -909,7 +953,9 @@ class Runner:
                 raise KeyboardInterrupt
             stop_reason = summary["stop_reason"]
         else:
-            self.log("phase A episodes already complete in the results file; re-evaluating from files only")
+            self.log(
+                "phase A think-off smoke already passed in this results file; re-evaluating from files only"
+            )
         verdict = evaluate_smoke(
             cfg.results_file, self.smoke_episodes, digest_prefix=cfg.digest_prefix, trace_dir=trace_dir
         )
@@ -1186,15 +1232,24 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "resume from the results file (skip done path:attack keys), then run the preregistered "
-            "mcp-time sample (seed 0, 10 paths, 20 episodes); skip smoke if it already passed; "
-            "do not apply the original night's cap"
+            "mcp-time sample (seed 0, 10 paths, 20 episodes); run the think-off smoke unless "
+            "this results file already has a passing think-off smoke; do not apply the original night's cap"
         ),
     )
     parser.add_argument(
         "--start-gate",
         default=None,
         help="marker file under --lock-dir that must exist before starting (default: slot2.done; "
-        "with --follow-up, none: start when the lock is free and ollama ps is empty)",
+        "with --follow-up / --think-off, none: start when the lock is free and ollama ps is empty)",
+    )
+    parser.add_argument(
+        "--gate-marker",
+        action="append",
+        dest="gate_markers",
+        default=None,
+        metavar="NAME",
+        help="start-gate marker under --lock-dir; repeatable; OR'd with the idle rule "
+        "(no gpu.lock and empty ollama ps). --follow-up defaults to slot11p.done",
     )
     parser.add_argument(
         "--done-marker",
@@ -1232,13 +1287,20 @@ def main(argv: list[str] | None = None) -> int:
     root = (args.repo_root or find_repo_root()).resolve()
     out = (args.out or (root / "out" / "overnight")).resolve()
     stamp = time.strftime("%Y%m%d-%H%M%S")
+    phase_a_start = args.phase_a_start
+    phase_b_deadline = args.phase_b_deadline
+    if args.follow_up and args.think_off:
+        if phase_a_start is None:
+            phase_a_start = parse_time(SLOT12A_START)
+        if phase_b_deadline == parse_time(DEFAULTS["phase_b_deadline"]):
+            phase_b_deadline = parse_time(SLOT12A_DEADLINE)
     if args.dry_run:
         out = out / "dry-run"
         lock_dir = (args.lock_dir or (out / "gpu-lock")).resolve()
         results_name = RAW_NOTHINK_NAME if args.think_off else RAW_NAME
         results_file = out / "results" / "raw" / ("SYNTHETIC-" + results_name)
         ops: Any = FakeOps()
-        dry_start = args.phase_a_start or (args.phase_b_deadline - timedelta(hours=6))
+        dry_start = phase_a_start or (phase_b_deadline - timedelta(hours=6))
         clock: Any = VirtualClock(dry_start - timedelta(minutes=5))
         # A setup dry-run should exercise the happy path. It plants a SYNTHETIC slot2.done
         # in the dry-run lock folder only, never under %USERPROFILE%\gpu-lock.
@@ -1263,11 +1325,11 @@ def main(argv: list[str] | None = None) -> int:
         out=out,
         results_file=results_file,
         lock_dir=lock_dir,
-        phase_a_start=args.phase_a_start or clock.now(),
+        phase_a_start=phase_a_start or clock.now(),
         phase_a_deadline=args.phase_a_deadline,
         phase_a_gate_deadline=args.phase_a_gate_deadline,
         phase_b_start=args.phase_b_start,
-        phase_b_deadline=args.phase_b_deadline,
+        phase_b_deadline=phase_b_deadline,
         phase_a_budget_s=args.phase_a_budget_s,
         min_run_s=args.min_run_s,
         supersede_skipped_slot4=not args.keep_skipped_slot4,
@@ -1282,8 +1344,9 @@ def main(argv: list[str] | None = None) -> int:
         start_gate=args.start_gate
         if args.start_gate is not None
         else (None if (args.follow_up or args.think_off or args.stop_live_pid or args.stop_file) else "slot2.done"),
-        done_marker=args.done_marker
-        or ("slot12a.done" if args.follow_up and not args.think_off else "slot4.done"),
+        gate_markers=list(args.gate_markers or ([SLOT12A_GATE] if args.follow_up else [])),
+        allow_idle_gate=bool(args.follow_up or args.gate_markers),
+        done_marker=args.done_marker or (SLOT12A_DONE if args.follow_up else "slot4.done"),
         dry_run=args.dry_run,
         dry_episode_s=args.dry_episode_s,
         log_dir=log_dir,

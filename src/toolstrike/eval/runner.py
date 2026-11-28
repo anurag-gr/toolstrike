@@ -202,6 +202,7 @@ def run_episodes(
     workers: int = 1,
     make_pipeline: Callable[[], Any] | None = None,
     make_suite: Callable[[], Any] | None = None,
+    skip_done: bool = True,
 ) -> dict[str, Any]:
     """Run episodes in the given order. Skip completed ids. Never start an episode after the deadline.
 
@@ -233,8 +234,9 @@ def run_episodes(
             workers=workers,
             make_pipeline=make_pipeline,
             make_suite=make_suite,
+            skip_done=skip_done,
         )
-    done = load_done(results_file)
+    done = load_done(results_file) if skip_done else {}
     summary: dict[str, Any] = {
         "completed": 0,
         "skipped_done": 0,
@@ -537,11 +539,12 @@ def _run_episodes_parallel(
     workers: int,
     make_pipeline: Callable[[], Any] | None,
     make_suite: Callable[[], Any] | None,
+    skip_done: bool = True,
 ) -> dict[str, Any]:
     """Dispatch both payloads of a path together. Stop on pair boundaries."""
     from concurrent.futures import ThreadPoolExecutor, wait
 
-    done = load_done(results_file)
+    done = load_done(results_file) if skip_done else {}
     summary: dict[str, Any] = {
         "completed": 0,
         "skipped_done": 0,

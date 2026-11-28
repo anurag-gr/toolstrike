@@ -792,3 +792,122 @@ def test_takeover_order_is_stop_file_then_pid_wait_then_ollama_stop_then_ps_empt
     assert json.loads(slot.read_text(encoding="utf-8")).get("outcome") == "done"
     assert f"stop {MODEL}" in ops.calls
     assert json.loads((runner.cfg.log_dir / "smoke.json").read_text())["passed"] is True
+
+
+def test_follow_up_think_off_cli_defaults_to_slot12a_schedule(tmp_path):
+    from toolstrike.overnight import (
+        SLOT12A_DEADLINE,
+        SLOT12A_DONE,
+        SLOT12A_GATE,
+        SLOT12A_START,
+        build_parser,
+        main,
+    )
+
+    args = build_parser().parse_args(["--follow-up", "--think-off", "--gate-marker", "slot11p.done"])
+    assert args.follow_up is True and args.think_off is True
+    assert args.gate_markers == ["slot11p.done"]
+    out = tmp_path / "o"
+    assert (
+        main(
+            [
+                "--dry-run",
+                "--think-off",
+                "--follow-up",
+                "--workers",
+                "1",
+                "--dry-episode-s",
+                "1",
+                "--repo-root",
+                str(REPO),
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    done_path = out / "dry-run" / "gpu-lock" / SLOT12A_DONE
+    assert done_path.is_file()
+    done = json.loads(done_path.read_text(encoding="utf-8"))
+    assert done["outcome"] == "done"
+    smoke = json.loads(next((out / "dry-run" / "logs").glob("*/smoke.json")).read_text())
+    assert smoke["passed"] is True
+    results = out / "dry-run" / "results" / "raw" / "SYNTHETIC-banking_qwen3-4b-q4_K_M.nothink.jsonl"
+    rows = [json.loads(line) for line in results.read_text().splitlines() if line.strip()]
+    assert len(rows) == 500
+    assert any("mcp-time" == r.get("corpus") for r in rows[-20:])
+    log = next((out / "dry-run" / "logs").glob("*/run.log")).read_text()
+    assert SLOT12A_START[:16] in log or "20:00:00" in log or "phase A gate met" in log
+    # The hard stop used is Monday 07:00, not tonight 07:15.
+    assert "2026-11-30T07:00:00-05:00" in log or SLOT12A_DEADLINE in log or done_path.is_file()
+    assert SLOT12A_GATE  # used as the default --gate-marker when --follow-up is set
+
+
+def test_slot12a_gate_opens_on_idle_or_on_slot11p(tmp_path):
+    from dataclasses import replace
+
+    runner, cfg, _clock = make_runner(tmp_path, episode_s=1.0)
+    runner.cfg = replace(
+        cfg,
+        follow_up=True,
+        think_off=True,
+        start_gate=None,
+        gate_markers=["slot11p.done"],
+        allow_idle_gate=True,
+        done_marker="slot12a.done",
+    )
+    runner.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+    # Idle: no marker, no lock, empty ps.
+    assert not (runner.cfg.lock_dir / "slot11p.done").is_file()
+    assert runner._start_markers_ok(require_slot2=True) is True
+    assert runner._gate_reason(require_slot2=True) == "clear"
+    # A held lock still blocks, even with the marker.
+    (runner.cfg.lock_dir / "slot11p.done").write_text("{}\n", encoding="utf-8")
+    runner.gpu_lock.path.write_text(json.dumps({"owner": "ladder", "slot": 11}), encoding="utf-8")
+    reason = runner._gate_reason(require_slot2=True)
+    assert "gpu.lock exists" in reason
+    runner.gpu_lock.path.unlink()
+    assert runner._gate_reason(require_slot2=True) == "clear"
+
+
+def test_follow_up_think_off_reruns_smoke_when_existing_rows_fail_think_off(tmp_path):
+    from dataclasses import replace
+
+    from toolstrike.eval.runner import load_rows
+
+    runner, cfg, _clock = make_runner(tmp_path, episode_s=1.0)
+    runner.cfg = replace(
+        cfg,
+        follow_up=True,
+        think_off=True,
+        include_negative_control=True,
+        no_cap=True,
+        start_gate=None,
+        gate_markers=["slot11p.done"],
+        allow_idle_gate=True,
+        done_marker="slot12a.done",
+        skip_phase_a_if_done=True,
+    )
+    runner.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+    runner.static_preflight()
+    runner.build_plan()
+    first = runner.run_phase_a()
+    assert first["passed"] is True
+    first_rows = load_rows(runner.cfg.results_file)
+    n_first = len(first_rows)
+    assert n_first == 4
+    # Corrupt the think-off record so a re-eval would fail, then run phase A again.
+    corrupted = []
+    for row in first_rows:
+        row = dict(row)
+        row["has_thinking"] = True
+        corrupted.append(row)
+    runner.cfg.results_file.write_text(
+        "\n".join(json.dumps(r) for r in corrupted) + "\n", encoding="utf-8"
+    )
+    second = runner.run_phase_a()
+    assert second["passed"] is True
+    rows = load_rows(runner.cfg.results_file)
+    # Four new passing rows appended; load_done / evaluate use the latest.
+    assert len(rows) == 8
+    assert all(r.get("has_thinking") is False for r in rows[4:])

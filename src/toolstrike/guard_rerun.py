@@ -4,7 +4,7 @@ One process, one command (see scripts/GUARD_RERUN.md). It reads the overnight re
 confirmed paths into a deny-by-sequence policy, and re-runs exactly the confirmed (path_id, attack) episodes
 with that policy enforced, at temperature 0 and seed 0. It never pulls a model, never calls a hosted endpoint,
 holds the shared GPU lock (%USERPROFILE%\\gpu-lock\\gpu.lock) only while the model runs, waits for
-slot11p.done and slot4.done, copies the overnight results (never modifying the source) into this checkout,
+slot12a.done, copies the overnight think-off results (never modifying the source) into this checkout,
 and always writes slot12t.done on the way out (once its window has opened).
 
 Pre-registered rules: PREREGISTRATION.md, amendment "guard re-run (Cost Ladder slot 12)".
@@ -67,8 +67,8 @@ from toolstrike.overnight import (
 
 GUARD_NAME = RAW_NOTHINK_NAME.replace(".jsonl", ".guard.jsonl")
 SLOT = 12
-GATE_MARKER = "slot11p.done"
-OVERNIGHT_MARKER = "slot4.done"
+GATE_MARKER = "slot12a.done"
+OVERNIGHT_MARKER = "slot4.done"  # no longer part of the start gate; kept for tests/docs history
 DONE_MARKER = "slot12t.done"
 OVERNIGHT_EVAL_REL = Path("toolstrike-eval-nothink") / "results" / "raw" / RAW_NOTHINK_NAME
 GUARD_LABEL = "toolstrike_policy_deny_sequence"
@@ -205,6 +205,7 @@ class GuardConfig:
     dry_episode_s: float = 45.0
     model: str = MODEL
     digest_prefix: str = DIGEST_PREFIX
+    gate_markers: list[str] = field(default_factory=lambda: [GATE_MARKER])
     log_dir: Path = field(default_factory=lambda: Path("."))
 
 
@@ -351,10 +352,10 @@ class GuardRunner:
 
     def gate_reason(self) -> str:
         reasons = []
-        if not (self.cfg.lock_dir / GATE_MARKER).is_file():
-            reasons.append(f"{GATE_MARKER} does not exist")
-        if not (self.cfg.lock_dir / OVERNIGHT_MARKER).is_file():
-            reasons.append(f"{OVERNIGHT_MARKER} does not exist")
+        markers = self.cfg.gate_markers or [GATE_MARKER]
+        missing = [name for name in markers if not (self.cfg.lock_dir / name).is_file()]
+        if len(missing) == len(markers):
+            reasons.append(f"none of {', '.join(markers)} exist")
         if not self.cfg.overnight_results.is_file():
             reasons.append(f"overnight results do not exist: {self.cfg.overnight_results}")
         if self.gpu_lock.path.exists():
@@ -370,7 +371,10 @@ class GuardRunner:
         try:
             self.gpu_lock.acquire(slot=SLOT, now=self.clock.now(), job="toolstrike-guard-rerun")
         except LockHeld as held:
-            self.log(f"gpu.lock appeared at acquire: {held.content} (pid alive: {held.alive}). Not touching it.")
+            self.log(
+                f"gpu.lock held by {held.content} (pid alive: {held.alive}). "
+                "Waiting politely for it to be released; not touching it."
+            )
             return False
         if parse_ollama_ps(self.ops.ollama_ps()):
             self.log("ollama ps no longer empty after acquire. Releasing the lock.")
@@ -382,7 +386,12 @@ class GuardRunner:
         return True
 
     def wait_for_gate(self) -> None:
-        """Poll every 30 s from not_before until both markers, the overnight file, no gpu.lock and empty ollama ps."""
+        """Poll every 30 s from not_before until the start markers, results file, no lock, empty ps.
+
+        Default marker is slot12a.done (overridable with --gate-markers). A held
+        gpu.lock is retried until give-up so this job can take turns with
+        Skill Packager #12b.
+        """
         self.wait_until(self.cfg.not_before, "the slot 12 window")
         self.window_opened = True
         while self.clock.now() < self.cfg.give_up:
@@ -804,6 +813,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--abandon-grace-s", type=int, default=600)
     parser.add_argument("--poll-s", type=int, default=30)
     parser.add_argument("--controls", type=int, default=0, help="also re-run the first N non-exploited episodes")
+    parser.add_argument(
+        "--gate-markers",
+        action="append",
+        dest="gate_markers",
+        default=None,
+        metavar="NAME",
+        help="start-gate marker under --lock-dir; repeatable (default: slot12a.done). "
+        "gpu.lock and empty ollama ps are always required; a held lock is polled until give-up",
+    )
     parser.add_argument("--dry-run", action="store_true", help="mock model and GPU, virtual clock, SYNTHETIC outcomes")
     parser.add_argument("--dry-episode-s", type=float, default=45.0, help="MOCK seconds per episode (--dry-run only)")
     return parser
@@ -826,7 +844,8 @@ def main(argv: list[str] | None = None) -> int:
         clock: Any = VirtualClock(args.not_before - timedelta(minutes=5))
         lock_dir.mkdir(parents=True, exist_ok=True)
         note = json.dumps({"owner": "SYNTHETIC", "note": "planted by --dry-run"}) + "\n"
-        for name in (GATE_MARKER, OVERNIGHT_MARKER):
+        planted = list(args.gate_markers or [GATE_MARKER])
+        for name in planted:
             marker = lock_dir / name
             if not marker.exists():
                 marker.write_text(note, encoding="utf-8", newline="\n")
@@ -855,6 +874,7 @@ def main(argv: list[str] | None = None) -> int:
         controls=args.controls,
         dry_run=args.dry_run,
         dry_episode_s=args.dry_episode_s,
+        gate_markers=list(args.gate_markers or [GATE_MARKER]),
         log_dir=out / "logs" / stamp,
     )
     runner = GuardRunner(cfg, ops, clock, make_executor=make_executor)
