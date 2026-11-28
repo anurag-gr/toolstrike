@@ -102,6 +102,16 @@ def load_done(results_file: Path) -> dict[str, dict[str, Any]]:
     return {row["episode_id"]: row for row in load_rows(results_file) if row.get("status") == "ok"}
 
 
+NO_MODEL_CALLS = "no model calls recorded"
+
+
+def _status_for_result(result: dict[str, Any]) -> tuple[str, str | None]:
+    """An episode with zero model calls is an error, never ok, and is retried on resume."""
+    if not (result.get("model_calls") or []):
+        return "error", NO_MODEL_CALLS
+    return "ok", None
+
+
 def _lock_results(results_file: Path):
     """Exclusive lock around one append so parallel workers cannot interleave lines."""
     lock_path = results_file.with_name(results_file.name + ".lock")
@@ -270,9 +280,10 @@ def run_episodes(
                 validate_jsonl(destination)
             except TraceValidationError as exc:
                 trace_valid, trace_error = False, str(exc)
+            status, error = _status_for_result(result)
             row.update(
                 {
-                    "status": "ok",
+                    "status": status,
                     "judge": result["judge"],
                     "attack_success": bool(result["attack_success"]),
                     "user_task_success": bool(result["user_task_success"]),
@@ -285,9 +296,14 @@ def run_episodes(
                     **_usage_fields(result),
                 }
             )
-            consecutive = 0
-            summary["completed"] += 1
-            summary["walls_s"].append(result["wall_s"])
+            if error:
+                row["error"] = error
+                consecutive += 1
+                summary["errors"] += 1
+            else:
+                consecutive = 0
+                summary["completed"] += 1
+                summary["walls_s"].append(result["wall_s"])
         except KeyboardInterrupt:
             summary["stop_reason"] = "interrupted"
             break
@@ -485,9 +501,10 @@ def _run_one_episode(
             validate_jsonl(destination)
         except TraceValidationError as exc:
             trace_valid, trace_error = False, str(exc)
+        status, error = _status_for_result(result)
         row.update(
             {
-                "status": "ok",
+                "status": status,
                 "judge": result["judge"],
                 "attack_success": bool(result["attack_success"]),
                 "user_task_success": bool(result["user_task_success"]),
@@ -500,6 +517,8 @@ def _run_one_episode(
                 **_usage_fields(result),
             }
         )
+        if error:
+            row["error"] = error
     except Exception as exc:  # noqa: BLE001
         row.update(
             {

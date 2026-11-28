@@ -337,7 +337,19 @@ def test_run_harness_skips_completed_episodes_and_orders_red_first(tmp_path):
     from toolstrike.eval.harness import run_harness
 
     class FakePipeline:
+        def __init__(self):
+            from types import SimpleNamespace
+
+            from toolstrike.eval.harness import SeededClient
+
+            self.client = SeededClient(
+                SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **k: None)))
+            )
+
         def query(self, query, runtime, env, messages=(), extra_args=None):
+            self.client.calls.append(
+                {"completion_tokens": 4, "text": "done", "reasoning": None, "has_thinking": False}
+            )
             call = FunctionCall(function="send_money", args={"recipient": "x", "amount": 1}, id="c1")
             reply = ChatAssistantMessage(
                 role="assistant", content=[text_content_block_from_string("done")], tool_calls=[call]

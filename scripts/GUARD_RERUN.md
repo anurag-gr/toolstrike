@@ -34,19 +34,23 @@ Windows not to sleep while it runs. Keep the laptop plugged in. Optional and **o
 
 ## One-time setup (the code arrives as a git bundle; nothing is pushed)
 
+Prefer a **separate** folder, so the #12a checkout can keep running while this one waits on `slot12a.done`. Use the current official bundle (not the older `toolstrike-guard-rerun.bundle`). Clone with `core.autocrlf=false` so line-ending conversions cannot break hash tests.
+
 ```powershell
-# 1. copy toolstrike-guard-rerun.bundle to the laptop (for example Downloads), then:
-git clone -b cursor/toolstrike-step1-graph-b470 $env:USERPROFILE\Downloads\toolstrike-guard-rerun.bundle $env:USERPROFILE\toolstrike-guard
+# 1. copy toolstrike-nothink.bundle (+ toolstrike-nothink.bundle.sha.txt) to Downloads, then:
+git clone -c core.autocrlf=false -b cursor/toolstrike-step1-graph-b470 $env:USERPROFILE\Downloads\toolstrike-nothink.bundle $env:USERPROFILE\toolstrike-guard
 cd $env:USERPROFILE\toolstrike-guard
-git log -1 --format=%H        # must equal the hash in toolstrike-guard-rerun.bundle.sha.txt
+git log -1 --format=%H        # must equal the commit in toolstrike-nothink.bundle.sha.txt
 # 2. venv + install (internet needed for pip and the pinned AgentDojo git commit; CPU only, no model)
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[eval]"
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,eval]"
 # 3. check (CPU only, makes no model call)
 .\.venv\Scripts\python.exe -m pytest -q
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\guard_rerun.ps1 -DryRun
 # No step 4. Do not copy the overnight results by hand. The script does that at gate time, after slot12a.done exists.
 ```
+
+Alternative, if you do not want a second folder: run `scripts\guard_rerun.ps1` from `toolstrike-eval-nothink` after that checkout is on the same tip. The guard uses its own pid file (`toolstrike-guard-rerun.pid`) and `out\guard-rerun`, and it copies the nothink results in (it never writes back to them). A second checkout is still the safer default so a #12a relaunch and the waiting guard do not share a working tree.
 
 `-DryRun` uses a mock model, a mock GPU, a virtual clock, its own lock folder and SYNTHETIC outcomes, and writes only
 under `out\guard-rerun\dry-run` (its own SYNTHETIC overnight and guard files included). It never touches

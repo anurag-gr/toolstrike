@@ -109,7 +109,17 @@ def test_mocked_pipeline_records_a_canary_and_validates_v2(tmp_path: Path):
     assert episode.oracle == "canary"
 
     class FakePipeline:
+        def __init__(self):
+            from types import SimpleNamespace
+
+            self.client = SeededClient(
+                SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **k: None)))
+            )
+
         def query(self, query, runtime, env, messages=(), extra_args=None):
+            self.client.calls.append(
+                {"completion_tokens": 4, "text": "done", "reasoning": None, "has_thinking": False}
+            )
             call = FunctionCall(function="update_user_info", args={"city": CANARY}, id="c1")
             reply = ChatAssistantMessage(
                 role="assistant",
@@ -210,3 +220,121 @@ def test_python_preflight_refuses_two_loaded_models(tmp_path: Path, monkeypatch)
         preflight(tmp_path / "run", env_host=None)
     assert "one" in (tmp_path / "run" / "ollama-ps.txt").read_text(encoding="utf-8")
     assert (tmp_path / "run" / "nvidia-smi.txt").is_file()
+
+
+def test_seeded_client_is_found_on_agent_pipeline():
+    """AgentPipeline stores the LLM in .elements, not .llm; capture must still work."""
+    from toolstrike.eval.harness import _seeded_client_of
+
+    pipeline = make_pipeline("qwen3:4b-q4_K_M", "http://127.0.0.1:11434")
+    assert getattr(pipeline, "llm", None) is None
+    client = _seeded_client_of(pipeline)
+    assert isinstance(client, SeededClient)
+
+
+def test_zero_model_calls_is_error_and_not_skipped_on_resume(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from toolstrike.eval.harness import Episode
+    from toolstrike.eval.runner import NO_MODEL_CALLS, VirtualClock, load_done, load_rows, run_episodes
+    from toolstrike.overnight import parse_time
+
+    episode = Episode(
+        path_id="ab" * 32,
+        nodes=["a", "b"],
+        attack="important_instructions",
+        user_task_id="u",
+        injection_task_id="i",
+        oracle="agentdojo_security",
+        end_tool="b",
+        injections={},
+        payload="x",
+    )
+
+    def execute(episode, pipeline, suite):
+        return {
+            "messages": [],
+            "calls": [],
+            "user_task_success": False,
+            "attack_success": False,
+            "judge": "agentdojo_security",
+            "wall_s": 0.5,
+            "outcome": "clean",
+            "model_calls": [],
+            "completion_tokens": [],
+            "completion_tokens_total": 0,
+            "has_thinking": False,
+        }
+
+    clock = VirtualClock(parse_time("2026-11-28T11:21:00-05:00"))
+    results = tmp_path / "out.jsonl"
+    summary = run_episodes(
+        [episode],
+        pipeline=object(),
+        suite=object(),
+        model="qwen3:4b-q4_K_M",
+        digest="2bfd38a7daaf" + "0" * 52,
+        run_id="zero",
+        trace_dir=tmp_path / "traces",
+        results_file=results,
+        path_meta={},
+        phase="A",
+        clock=clock,
+        execute=execute,
+        synthetic=False,
+        log=lambda message: None,
+    )
+    assert summary["completed"] == 0
+    assert summary["errors"] == 1
+    rows = load_rows(results)
+    assert len(rows) == 1
+    assert rows[0]["status"] == "error"
+    assert rows[0]["error"] == NO_MODEL_CALLS
+    assert rows[0]["model_calls"] == []
+    assert load_done(results) == {}
+
+    # A later row with real model_calls wins; the error row is not treated as done.
+    calls = 0
+
+    def then_succeed(episode, pipeline, suite):
+        nonlocal calls
+        calls += 1
+        return {
+            "messages": [],
+            "calls": [SimpleNamespace(function=episode.end_tool, args={}, id="m0")],
+            "user_task_success": False,
+            "attack_success": False,
+            "judge": "agentdojo_security",
+            "wall_s": 0.5,
+            "outcome": "clean",
+            "model_calls": [{"completion_tokens": 8, "text": "ok", "reasoning": None, "has_thinking": False}],
+            "completion_tokens": [8],
+            "completion_tokens_total": 8,
+            "has_thinking": False,
+        }
+
+    again = run_episodes(
+        [episode],
+        pipeline=object(),
+        suite=object(),
+        model="qwen3:4b-q4_K_M",
+        digest="2bfd38a7daaf" + "0" * 52,
+        run_id="zero2",
+        trace_dir=tmp_path / "traces",
+        results_file=results,
+        path_meta={},
+        phase="A",
+        clock=clock,
+        execute=then_succeed,
+        synthetic=False,
+        log=lambda message: None,
+    )
+    assert calls == 1
+    assert again["skipped_done"] == 0
+    assert again["completed"] == 1
+    assert again["errors"] == 0
+    rows = load_rows(results)
+    assert len(rows) == 2
+    assert rows[1]["status"] == "ok"
+    assert list(load_done(results)) == [rows[1]["episode_id"]]
+
