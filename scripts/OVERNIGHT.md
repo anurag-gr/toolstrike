@@ -109,9 +109,10 @@ in them is pushed anywhere by this script.
 
 ## Proposed phase C (guard re-run) — design only, DISABLED, not part of the approved run
 
-> **Status: not implemented in the script, off by default, and NOT part of the command Anurag approved.**
-> The approved `overnight.ps1` behavior above is unchanged. This section only records the design so a
-> future, separately approved change can add it behind a flag that defaults to off.
+> **Superseded 2026-11-27 night.** The guard re-run was built as a separate script, `scripts/guard_rerun.ps1`
+> (Cost Ladder slot #12), documented in [GUARD_RERUN.md](GUARD_RERUN.md). It is **not** wired into
+> `overnight.ps1`, which is unchanged, and it needs its own approval. The text below is the original design note.
+> (Original status: not implemented in this script, off by default, NOT part of the approved command.)
 
 After phase B writes confirmed exploited paths, a phase C would re-run only those paths with the
 skill-guard policy active (`guard: skill_guard`, `guard_policy_sha` set) to measure red-to-green: how
