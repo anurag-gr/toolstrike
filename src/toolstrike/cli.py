@@ -324,12 +324,17 @@ def view_execution(
         None, "--results-file", help="Raw episode JSONL. Defaults to results/raw/banking_qwen3-4b-q4_K_M.jsonl."
     ),
     guard: Path | None = typer.Option(None, "--guard", help="Optional policy.yaml for the 'after policy' toggle."),
+    guard_results: Path | None = typer.Option(
+        None,
+        "--guard-results",
+        help="Guard re-run JSONL for measured after-policy outcomes. Defaults to results/raw/...guard.jsonl.",
+    ),
 ) -> None:
     """Write the self-contained execution viewer (outcome overlay + after-policy toggle)."""
     from toolstrike.viz.execution_view import build_model, render_execution_html
 
     root = find_repo_root()
-    model = build_model(root, raw_path=results_file, guard_path=guard)
+    model = build_model(root, raw_path=results_file, guard_path=guard, guard_results_path=guard_results)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_execution_html(model), encoding="utf-8", newline="\n")
     typer.echo(f"{out.resolve()} ({model['counts']['paths']} paths, synthetic={model['synthetic']})")
