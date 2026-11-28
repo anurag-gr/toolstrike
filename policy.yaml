@@ -1,0 +1,10 @@
+confirmed_paths: 0
+deny: []
+format_note: Minimal deny-rule format defined by ToolStrike (see docs/POLICY_HANDOFF.md).
+  A rule blocks a tool call whose source..sink tool sequence matches a confirmed exploited
+  path.
+generated_from: results/raw/banking_qwen3-4b-q4_K_M.jsonl
+note: 'No raw results at results/raw/banking_qwen3-4b-q4_K_M.jsonl (execution status:
+  not_run). No path is confirmed exploited yet, so the policy denies nothing. Re-run
+  `agent-asm policy` after the overnight run.'
+schema: toolstrike.policy.v1

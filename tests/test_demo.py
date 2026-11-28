@@ -122,7 +122,14 @@ def test_map_and_view(tmp_path):
     assert "not executed" in html
 
 
-def test_compile_policy_is_a_stub():
-    result = runner.invoke(app, ["compile-policy"])
-    assert result.exit_code != 0
-    assert result.stdout.strip() == "not implemented yet"
+def test_policy_command_writes_yaml(tmp_path):
+    out = tmp_path / "policy.yaml"
+    result = runner.invoke(app, ["policy", "-o", str(out)])
+    assert result.exit_code == 0, result.output
+    assert out.is_file()
+    import yaml
+
+    doc = yaml.safe_load(out.read_text(encoding="utf-8"))
+    assert doc["schema"] == "toolstrike.policy.v1"
+    # no raw run yet on the box -> nothing confirmed, nothing denied
+    assert doc["confirmed_paths"] == 0
