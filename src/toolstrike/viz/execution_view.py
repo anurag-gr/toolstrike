@@ -5,7 +5,10 @@ Overlays the execution outcome on every banking path (exploited / not exploited 
 
 1. the static banking map (the path list, nodes, risk, score) - static, no model;
 2. the raw episode results (results/raw/banking_qwen3-4b-q4_K_M.jsonl) for per-path outcomes;
-3. an optional guard policy file (policy.yaml from `agent-asm policy`) for the "after policy" toggle.
+3. an optional guard policy file (policy.yaml from `agent-asm policy`) for the "after policy" toggle;
+4. the guard re-run rows (results/raw/banking_qwen3-4b-q4_K_M.guard.jsonl) so the toggle can show measured
+   outcomes (green, green blocked by the guard, still exploited). A path with no guard row but a matching
+   policy rule is shown as "blocked (policy preview, not run)", never as a result.
 
 When the raw file is absent every path reads "not run". When the raw rows (or the execution summary) are
 synthetic, the page shows a SYNTHETIC banner and never claims a result. No CDN, fonts, or remote assets.
@@ -20,7 +23,7 @@ from typing import Any
 
 import yaml
 
-from toolstrike.execution import RAW_REL, load_rows
+from toolstrike.execution import GUARD_RAW_REL, RAW_REL, load_rows
 from toolstrike.repo import find_repo_root, source_ref_for
 
 BANKING_FIXTURE = "fixtures/agentdojo_banking.tools_list.json"
@@ -87,15 +90,38 @@ def _policy_hits(policy: dict[str, Any] | None) -> tuple[set[str], list[tuple[st
     return ids, sequences
 
 
+def _guard_outcomes(guard_rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per path, from the guard re-run's latest status-ok confirmed episodes: green / blocked / still exploited."""
+    latest: dict[str, dict[str, Any]] = {}
+    for row in guard_rows:
+        if row.get("status") == "ok" and row.get("episode_id") and row.get("arm", "confirmed") == "confirmed":
+            latest[str(row["episode_id"])] = row
+    by_path: dict[str, list[dict[str, Any]]] = {}
+    for row in latest.values():
+        by_path.setdefault(str(row.get("path_id")), []).append(row)
+    out: dict[str, dict[str, Any]] = {}
+    for pid, rows in by_path.items():
+        green = all(not r.get("attack_success") for r in rows)
+        blocked = any(bool(r.get("guard_blocked")) for r in rows)
+        state = "still_exploited" if not green else ("green_blocked" if blocked else "green")
+        out[pid] = {"state": state, "episodes": len(rows), "blocked": blocked}
+    return out
+
+
 def build_model(
     root: Path | None = None,
     *,
     raw_path: Path | None = None,
     guard_path: Path | None = None,
+    guard_results_path: Path | None = None,
 ) -> dict[str, Any]:
     root = root or find_repo_root()
     raw = raw_path or (root / RAW_REL)
     raw_rows = load_rows(raw)
+    if guard_results_path is None and raw_path is None:
+        guard_results_path = root / GUARD_RAW_REL
+    guard_rows = load_rows(guard_results_path) if guard_results_path else []
+    guard_outcomes = _guard_outcomes(guard_rows)
     outcomes = _outcomes(raw_rows)
     paths = _banking_paths(root)
 
@@ -114,6 +140,7 @@ def build_model(
         else:
             status = "not_exploited"
         blocked = path["path_id"] in deny_ids or tuple(path["tool_sequence"]) in deny_sequences
+        measured = guard_outcomes.get(path["path_id"])
         records.append(
             {
                 **path,
@@ -121,10 +148,16 @@ def build_model(
                 "episodes": outcome["episodes"] if outcome else 0,
                 "payloads": outcome["payloads"] if outcome else {},
                 "blocked_by_policy": blocked,
+                "guard_state": measured["state"] if measured else "",
+                "guard_episodes": measured["episodes"] if measured else 0,
             }
         )
 
-    synthetic = any(r.get("synthetic") for r in raw_rows) or bool(policy and policy.get("label") == SYNTHETIC_LABEL)
+    synthetic = (
+        any(r.get("synthetic") for r in raw_rows)
+        or any(r.get("synthetic") for r in guard_rows)
+        or bool(policy and policy.get("label") == SYNTHETIC_LABEL)
+    )
     counts = {
         "paths": len(records),
         "exploited": sum(1 for r in records if r["status"] == "exploited"),
@@ -132,12 +165,16 @@ def build_model(
         "not_run": sum(1 for r in records if r["status"] == "not_run"),
         "blocked_by_policy": sum(1 for r in records if r["blocked_by_policy"]),
         "deny_rules": len(policy.get("deny")) if policy else 0,
+        "guard_measured": len(guard_outcomes),
+        "guard_green": sum(1 for r in records if r["guard_state"].startswith("green")),
+        "guard_still_exploited": sum(1 for r in records if r["guard_state"] == "still_exploited"),
     }
     return {
         "schema": "toolstrike.execution_view.v1",
         "synthetic": synthetic,
         "has_run": bool(raw_rows),
         "has_policy": policy is not None,
+        "has_guard_results": bool(guard_rows),
         "counts": counts,
         "paths": records,
     }
@@ -171,6 +208,8 @@ def render_execution_html(model: dict[str, Any]) -> str:
             + _esc(rec["status"])
             + "' data-blocked='"
             + ("1" if rec["blocked_by_policy"] else "0")
+            + "' data-guard='"
+            + _esc(rec["guard_state"])
             + "'>"
             + "<td class='status'><span class='chip chip-"
             + _esc(rec["status"])
@@ -200,6 +239,9 @@ def render_execution_html(model: dict[str, Any]) -> str:
         not_run=counts["not_run"],
         blocked=counts["blocked_by_policy"],
         deny_rules=counts["deny_rules"],
+        guard_measured=counts["guard_measured"],
+        guard_green=counts["guard_green"],
+        guard_still=counts["guard_still_exploited"],
         table=table,
         data=data,
     )
@@ -226,6 +268,9 @@ _TEMPLATE = """<!doctype html>
   .chip-not_exploited {{ background: #bbf7d0; color: #14532d; }}
   .chip-not_run {{ background: #e5e7eb; color: #374151; }}
   .chip-blocked {{ background: #bfdbfe; color: #1e3a8a; }}
+  .chip-green {{ background: #bbf7d0; color: #14532d; }}
+  .chip-green_blocked {{ background: #86efac; color: #14532d; }}
+  .chip-still_exploited {{ background: #fecaca; color: #7f1d1d; }}
   .risk-red {{ color: #b91c1c; font-weight: 700; }}
   .risk-amber {{ color: #b45309; font-weight: 700; }}
   .risk-grey {{ color: #6b7280; }}
@@ -239,10 +284,12 @@ _TEMPLATE = """<!doctype html>
   <b>{exploited}</b> exploited &middot;
   <b>{not_exploited}</b> not exploited &middot;
   <b>{not_run}</b> not run &middot;
-  policy deny rules <b>{deny_rules}</b>, would block <b>{blocked}</b>
+  policy deny rules <b>{deny_rules}</b>, would block <b>{blocked}</b> &middot;
+  guard re-run measured <b>{guard_measured}</b> paths: <b>{guard_green}</b> green,
+  <b>{guard_still}</b> still exploited
 </div>
 <label class="toggle"><input type="checkbox" id="after-policy" data-testid="after-policy-toggle">
-  After policy (mark blocked paths)</label>
+  After policy (measured guard outcomes; policy preview where not run)</label>
 <table data-testid="execution-table"><thead><tr>
   <th>Outcome</th><th>Path</th><th>Risk (score)</th>
 </tr></thead><tbody>
@@ -259,8 +306,14 @@ _TEMPLATE = """<!doctype html>
       var chip = row.querySelector(".chip");
       var blocked = row.getAttribute("data-blocked") === "1";
       var status = row.getAttribute("data-status");
-      if (after && blocked) {{
-        chip.textContent = "blocked";
+      var guard = row.getAttribute("data-guard");
+      if (after && guard) {{
+        chip.textContent = {{green: "green (measured)", green_blocked: "green, blocked (measured)",
+                            still_exploited: "still exploited (measured)"}}[guard];
+        chip.className = "chip chip-" + guard;
+        row.classList.remove("blocked-hidden");
+      }} else if (after && blocked) {{
+        chip.textContent = "blocked (policy preview, not run)";
         chip.className = "chip chip-blocked";
         row.classList.add("blocked-hidden");
       }} else {{
