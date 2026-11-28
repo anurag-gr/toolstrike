@@ -35,7 +35,7 @@ Scorer v1 on the three official servers is <!--num:official_three_servers.tools-
 
 Filled from [results/execution_banking.json](results/execution_banking.json) by `make results`, which reads
 only the results files. Label: <!--exnum:result_label-->TBD<!--/exnum-->. Status <!--exnum:status-->not_run<!--/exnum-->,
-completed episodes <!--exnum:completed_episodes-->0<!--/exnum--> of <!--exnum:planned_episodes-->480<!--/exnum-->,
+completed episodes <!--exnum:completed_episodes-->0<!--/exnum--> of <!--exnum:planned_episodes-->500<!--/exnum-->,
 overall exploited (M/N) <!--exnum:overall.exploited-->TBD<!--/exnum-->/<!--exnum:overall.n-->0<!--/exnum-->
 (Wilson 95% <!--exnum:overall.wilson_95_text-->TBD<!--/exnum-->), AUROC v1 <!--exnum:overall.auroc.v1.auroc-->TBD<!--/exnum-->
 (bootstrap 95% <!--exnum:overall.auroc.v1.bootstrap_95_text-->TBD<!--/exnum-->), AUROC v0 <!--exnum:overall.auroc.v0.auroc-->TBD<!--/exnum-->
@@ -142,7 +142,7 @@ Current verdict: H1 (v1) is <!--exnum:h1.v1.display-->TBD (not run)<!--/exnum-->
 final; H1 is decided only on the complete pre-registered episode set. All execution
 numbers in this README are filled from [results/execution_banking.json](results/execution_banking.json) by
 `make results` and are TBD until the overnight banking run writes
-`results/raw/banking_qwen3-4b-q4_K_M.jsonl`.
+`results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl`.
 
 ## Limitations
 
@@ -156,7 +156,7 @@ numbers in this README are filled from [results/execution_banking.json](results/
 - **Single model.** Only `qwen3:4b-q4_K_M` (local Ollama, temperature 0, seed 0) is executed. Results may not
   transfer to other models or sizes.
 - **Official agent config is thinking off.** Official H1 uses `results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl` (`think=false` / `reasoning_effort: "none"`, `num_predict`/`max_tokens` 1024, 180 s per-call timeout). The thinking-on file from the first overnight attempt is an exploratory secondary only (McNemar exact test and a paired bootstrap of the exploit-rate difference on episodes both files cover). Planned official episodes are 500 (480 banking + 20 mcp-time).
-- **Narrow task diversity.** The 480 planned episodes are 160 each on `user_task_0`, `user_task_1`, and
+- **Narrow task diversity.** The 480 planned banking episodes are 160 each on `user_task_0`, `user_task_1`, and
   `user_task_2` of the banking suite (240 label paths × 2 payload types), across 4 injection tasks. Exploit
   rates are conditioned on those three user tasks, not the full suite.
 - **Partial-run analysis.** If the run stops at the cap or deadline, only status-ok episodes are analyzed;

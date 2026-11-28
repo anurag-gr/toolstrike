@@ -293,6 +293,7 @@ BREAKDOWN_FIELDS = (
     ("risk_v1", "risk_v1"),
     ("injection_task", "injection_task_id"),
     ("user_task", "user_task_id"),
+    ("corpus", "corpus"),
 )
 
 
@@ -336,13 +337,14 @@ def comparisons(overall: dict[str, Any], by_payload: dict[str, Any]) -> dict[str
     }
 
 
-def result_label(completed: int, planned: int, synthetic: bool) -> str:
-    """Headline label carried next to every execution number."""
+def result_label(completed: int, planned: int, synthetic: bool, *, interim: bool | None = None) -> str:
+    """Headline label carried next to every execution number. `interim` is the preregistered official-set
+    rule from _analyze_rows (all banking + all negative-control episodes); without it, completed < planned."""
     if synthetic:
         return SYNTHETIC_LABEL
     if completed <= 0:
         return TBD
-    if completed < planned:
+    if interim if interim is not None else completed < planned:
         return f"INTERIM - partial run ({completed} of {planned} planned episodes)"
     return "final"
 
@@ -439,7 +441,6 @@ def _not_run_document() -> dict[str, Any]:
             }
             for scorer in SCORERS
         },
-        "interim": False,
         "result_label": TBD,
         "breakdowns": {name: {} for name, _ in BREAKDOWN_FIELDS},
         "comparisons": {
@@ -546,14 +547,13 @@ def _analyze_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "overall": overall,
         "by_payload": by_payload,
         "h1": h1,
-        "interim": partial,
-        "result_label": result_label(completed, PLANNED_EPISODES, synthetic),
+        "result_label": result_label(completed, PLANNED_EPISODES, synthetic, interim=interim),
         "breakdowns": breakdowns(ok_rows),
         "comparisons": comparisons(overall, by_payload),
     }
     for scorer in SCORERS:
-        h1[scorer]["final"] = not partial and not synthetic
-        h1[scorer]["display"] = h1_display(h1[scorer], interim=partial, synthetic=synthetic)
+        h1[scorer]["final"] = not interim and not synthetic
+        h1[scorer]["display"] = h1_display(h1[scorer], interim=interim, synthetic=synthetic)
     if synthetic:
         document["synthetic_label"] = SYNTHETIC_LABEL
     return document
@@ -582,7 +582,8 @@ def check(root: Path | None = None) -> None:
         completed = document.get("completed_episodes", 0)
         planned = document.get("planned_episodes", PLANNED_EPISODES)
         label = str(document.get("result_label", ""))
-        if not document.get("synthetic") and completed < planned and not label.startswith("INTERIM"):
+        incomplete = document.get("interim", completed < planned)
+        if not document.get("synthetic") and incomplete and not label.startswith("INTERIM"):
             raise SystemExit(f"{OUT_REL}: {completed} of {planned} episodes but result_label is not INTERIM")
         if document.get("synthetic") and label != SYNTHETIC_LABEL:
             raise SystemExit(f"{OUT_REL}: synthetic results must carry result_label {SYNTHETIC_LABEL!r}")

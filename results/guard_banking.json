@@ -51,7 +51,7 @@
     "implementation": "toolstrike.defense.policy_guard.v1",
     "policy_sha256": "TBD"
   },
-  "overnight_file": "results/raw/banking_qwen3-4b-q4_K_M.jsonl",
+  "overnight_file": "results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl",
   "partial_run_note": "No guard results file at results/raw/banking_qwen3-4b-q4_K_M.guard.jsonl. Every number is TBD until the slot 12 guard re-run writes it.",
   "path_level": {
     "green_paths": "TBD",

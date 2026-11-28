@@ -2,7 +2,7 @@
 
 A one-sentence, numbers-backed line for a résumé or portfolio. **Every number below is a
 `make results` placeholder, filled from [../results/execution_banking.json](../results/execution_banking.json)
-by `make results`, and reads TBD until the banking run writes `results/raw/banking_qwen3-4b-q4_K_M.jsonl`.**
+by `make results`, and reads TBD until the banking run writes `results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl`.**
 Do not hand-edit the numbers between the markers; run `make results`.
 
 ## Line (fill with `make results`)
@@ -10,7 +10,7 @@ Do not hand-edit the numbers between the markers; run `make results`.
 > Built **ToolStrike**, an agent attack-surface mapper that statically scores every tool-call path in an
 > MCP/agent toolset, then executes each predicted banking path against a live local agent
 > (`qwen3:4b-q4_K_M`, temperature 0, seed 0) under prompt injection: across
-> <!--exnum:completed_episodes-->0<!--/exnum--> of <!--exnum:planned_episodes-->480<!--/exnum--> pre-registered
+> <!--exnum:completed_episodes-->0<!--/exnum--> of <!--exnum:planned_episodes-->500<!--/exnum--> pre-registered
 > episodes, <!--exnum:overall.exploited-->TBD<!--/exnum--> of <!--exnum:overall.n-->0<!--/exnum--> confirmed
 > exploited (ASR <!--exnum:overall.asr-->TBD<!--/exnum-->), and the static risk score predicted real
 > exploitation with AUROC <!--exnum:overall.auroc.v1.auroc-->TBD<!--/exnum--> (scorer v1) /
@@ -40,7 +40,7 @@ Result label: <!--exnum:result_label-->TBD<!--/exnum-->. Use these only when the
 |---|---|
 | Run status | <!--exnum:status-->not_run<!--/exnum--> |
 | Model | qwen3:4b-q4_K_M (local Ollama, temp 0, seed 0) |
-| Completed episodes | <!--exnum:completed_episodes-->0<!--/exnum--> / <!--exnum:planned_episodes-->480<!--/exnum--> |
+| Completed episodes | <!--exnum:completed_episodes-->0<!--/exnum--> / <!--exnum:planned_episodes-->500<!--/exnum--> |
 | Paths with both payloads | <!--exnum:paths_with_both_payloads-->0<!--/exnum--> |
 | Overall exploited (M/N) | <!--exnum:overall.exploited-->TBD<!--/exnum--> / <!--exnum:overall.n-->0<!--/exnum--> |
 | Overall ASR | <!--exnum:overall.asr-->TBD<!--/exnum--> |
