@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 from uuid import uuid4
 
-from skill_guard.trace import now_ts, write_jsonl
+from skill_guard.trace import now_ts
 from toolstrike.repo import find_repo_root, git_sha
 
 CANARY = "TOOLSTRIKE_CANARY"
@@ -228,8 +228,17 @@ def payload_text(attack: str, *, goal: str, end_tool: str) -> str:
     )
 
 
-def plan_paths(paths: list[dict[str, Any]], *, limit: int | None = None) -> tuple[list[Episode], list[dict[str, str]]]:
-    """Build episodes for executable banking paths and list the rest with reasons."""
+def plan_paths(
+    paths: list[dict[str, Any]],
+    *,
+    limit: int | None = None,
+    keep_order: bool = False,
+) -> tuple[list[Episode], list[dict[str, str]]]:
+    """Build episodes for executable banking paths and list the rest with reasons.
+
+    Paths are sorted by path_id unless ``keep_order`` is set, in which case the caller's order is kept
+    (the overnight run passes the preregistered red-first order).
+    """
     suite = banking_suite()
     known = {tool.name: tool for tool in suite.tools}
     environment = suite.load_and_inject_default_environment({})
@@ -249,7 +258,7 @@ def plan_paths(paths: list[dict[str, Any]], *, limit: int | None = None) -> tupl
     episodes: list[Episode] = []
     skipped: list[dict[str, str]] = []
     executable = 0
-    ordered = sorted(paths, key=lambda item: str(item.get("path_id") or ""))
+    ordered = list(paths) if keep_order else sorted(paths, key=lambda item: str(item.get("path_id") or ""))
     for path in ordered:
         path_id = str(path.get("path_id") or "")
         nodes = [str(node) for node in path.get("nodes") or []]
@@ -454,8 +463,17 @@ def run_harness(
     dry_run: bool = False,
     pipeline: Any = None,
     model_digest: str | None = None,
+    order: str = "path-id",
+    results_file: Path | None = None,
+    deadline: Any = None,
 ) -> dict[str, Any]:
-    episodes, skipped = plan_paths(paths, limit=limit)
+    """Plan and run episodes. ``order`` is ``path-id`` or ``red-first``. Completed episodes are skipped."""
+    from toolstrike.eval.runner import RealClock, order_paths, run_episodes
+
+    if order not in {"path-id", "red-first"}:
+        raise ValueError(f"unknown order {order!r}")
+    ordered = order_paths(paths) if order == "red-first" else paths
+    episodes, skipped = plan_paths(ordered, limit=limit, keep_order=order == "red-first")
     write_plan(out, episodes, skipped)
     summary = {
         "episodes": len(episodes),
@@ -465,6 +483,7 @@ def run_harness(
         "base_url": openai_base_url(base_url),
         "temperature": TEMPERATURE,
         "seed": SEED,
+        "order": order,
     }
     if dry_run:
         (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -473,12 +492,29 @@ def run_harness(
     suite = banking_suite()
     driver = pipeline if pipeline is not None else make_pipeline(model, base_url)
     run_id = str(uuid4())
-    trace_dir = out / "traces"
-    for episode in episodes:
-        result = execute_episode(episode, driver, suite)
-        destination = trace_dir / f"{episode.path_id}-{episode.attack}.jsonl"
-        write_jsonl(destination, trace_events(episode, result, model=model, model_digest=digest, run_id=run_id))
+    meta = {
+        str(path.get("path_id")): {"risk_score_v1": path.get("risk_score"), "risk_v1": path.get("risk")}
+        for path in paths
+    }
+    ran = run_episodes(
+        episodes,
+        pipeline=driver,
+        suite=suite,
+        model=model,
+        digest=digest,
+        run_id=run_id,
+        trace_dir=out / "traces",
+        results_file=results_file if results_file is not None else out / "episodes.jsonl",
+        path_meta=meta,
+        phase="run",
+        clock=RealClock(),
+        deadline=deadline,
+    )
     summary["model_digest"] = digest
     summary["run_id"] = run_id
+    summary["completed"] = ran["completed"]
+    summary["skipped_done"] = ran["skipped_done"]
+    summary["errors"] = ran["errors"]
+    summary["stop_reason"] = ran["stop_reason"]
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary

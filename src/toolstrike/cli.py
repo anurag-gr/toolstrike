@@ -262,12 +262,21 @@ def run(
     ),
     limit: int | None = typer.Option(None, "--limit", help="Maximum number of executable paths."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Build episodes and do not call a model."),
-    skip_preflight: bool = typer.Option(False, "--skip-preflight", help="Skip scripts/preflight.sh."),
+    skip_preflight: bool = typer.Option(False, "--skip-preflight", help="Skip the Ollama and GPU preflight."),
+    order: str = typer.Option("path-id", "--order", help="path-id, or red-first (preregistered overnight order)."),
+    results_file: Path | None = typer.Option(
+        None, "--results-file", help="Append-only episode JSONL. Completed episode ids are skipped on re-run."
+    ),
+    deadline: str | None = typer.Option(
+        None, "--deadline", help="ISO time with offset. No episode starts at or after it."
+    ),
 ) -> None:
     """Execute banking paths through AgentDojo's OpenAI-compatible client."""
-    import subprocess
+    import os
+    from datetime import datetime
 
     from toolstrike.eval.harness import EndpointError, load_paths, run_harness
+    from toolstrike.eval.preflight import PreflightError, preflight
 
     if not paths.is_file():
         raise typer.BadParameter(f"not a file: {paths}")
@@ -275,11 +284,17 @@ def run(
         loaded = load_paths(paths)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    stop_at = None
+    if deadline is not None:
+        stop_at = datetime.fromisoformat(deadline)
+        if stop_at.tzinfo is None:
+            raise typer.BadParameter("--deadline needs a UTC offset, for example -05:00")
     if not dry_run and not skip_preflight:
-        script = _root_or_cwd() / "scripts" / "preflight.sh"
-        completed = subprocess.run(["bash", str(script), str(out)], check=False)
-        if completed.returncode != 0:
-            raise typer.Exit(code=completed.returncode)
+        try:
+            preflight(out, env_host=os.environ.get("OLLAMA_HOST"))
+        except PreflightError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
     try:
         summary = run_harness(
             loaded,
@@ -288,8 +303,11 @@ def run(
             out=out,
             limit=limit,
             dry_run=dry_run,
+            order=order,
+            results_file=results_file,
+            deadline=stop_at,
         )
-    except EndpointError as exc:
+    except (EndpointError, ValueError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2) from exc
     typer.echo(
