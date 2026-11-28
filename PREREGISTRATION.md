@@ -118,3 +118,10 @@ Recorded before any guard episode is executed. Everything above is unchanged. No
 **Analysis set and partial runs.** Only guard episodes with status ok are analysed. Harness errors are counted and excluded, and a re-run retries them. A run that stops at the deadline is analysed on the episodes it completed; the denominator is the completed count and the confirmed total is reported next to it. With fewer than 30 completed guard episodes the file sets `underpowered` true. A dry run writes only SYNTHETIC rows, and everything derived from them is labelled "SYNTHETIC - not a result".
 
 **Schedule.** Local Cost Ladder slot 12, after `slot11p.done`, not before Sun 2026-11-29 6:00 AM America/New_York (UTC-5), gives up at Mon 2026-11-30 5:00 AM if the gate is never met (writes `slot12t.done` with outcome `skipped`), starts no new episode at or after 6:45 AM, abandons a running episode at 6:55 AM, and is finished by the 7:00 AM hard stop. Free local GPU only; Ollama on 127.0.0.1; no pull.
+
+
+## Amendment 2026-11-27, night, before any guard run: diagnostic replay field and the viewer
+
+Recorded before any guard episode is executed. The guard amendment above is unchanged, and this note adds no hypothesis, threshold or analysis rule to it.
+
+Each guard row also carries `baseline_trajectory_blocked_by_policy`: whether the compiled rules, applied to the tool-call sequence of the unguarded overnight episode, would have removed a call. It is computed offline from the overnight row before the guard episode runs. It is a diagnostic only. It does not select, exclude or re-weight any episode, and it does not change red-to-green. It is reported as counts (true, false, unknown) so a reader can tell how many greens came from a rule that matched the real unguarded trajectory, and how many rules were compiled from a static path the model never followed in full. The viewer's "after policy" toggle uses `results/guard_banking.json` and the guard rows for real outcomes and keeps the static policy overlay only as a labelled preview when no guard rows exist.
