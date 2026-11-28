@@ -1,0 +1,823 @@
+"""Unattended overnight run: phase A smoke test, then phase B banking execution if A passes.
+
+One process, one command. It never pulls a model, never calls a hosted endpoint, and holds the shared
+GPU lock (%USERPROFILE%\\gpu-lock\\gpu.lock) only while a phase is running. See scripts/OVERNIGHT.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+from toolstrike.eval import harness
+from toolstrike.eval.preflight import PreflightError, check_ollama_host, parse_ollama_ps
+from toolstrike.eval.runner import (
+    RAW_NAME,
+    RealClock,
+    VirtualClock,
+    compute_cap,
+    evaluate_smoke,
+    load_done,
+    load_rows,
+    order_paths,
+    run_episodes,
+)
+
+MODEL = "qwen3:4b-q4_K_M"
+DIGEST_PREFIX = "2bfd38a7daaf"
+ENDPOINT = "http://127.0.0.1:11434"
+OWNER = "ToolStrike"
+EXPECTED = {"paths": 240, "red_v1": 130, "red_v0": 192, "executable_episodes": 480}
+BANKING_FIXTURE = "fixtures/agentdojo_banking.tools_list.json"
+PAID_KEYS = ("OPENAI_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY", "TOGETHER_API_KEY", "GOOGLE_API_KEY")
+# Schedule: Sat 2026-11-28, America/New_York is UTC-5 (EST).
+DEFAULTS = {
+    "phase_a_start": "2026-11-28T00:30:00-05:00",
+    "phase_a_deadline": "2026-11-28T00:58:00-05:00",
+    "phase_b_start": "2026-11-28T01:00:00-05:00",
+    "phase_b_deadline": "2026-11-28T07:15:00-05:00",
+}
+
+
+class Abort(Exception):
+    """A refusal or a failed gate. The message is written to the final marker."""
+
+    def __init__(self, kind: str, reason: str) -> None:
+        super().__init__(reason)
+        self.kind = kind
+        self.reason = reason
+
+
+# ---------------------------------------------------------------- process and lock helpers
+
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+class LockHeld(Exception):
+    def __init__(self, path: Path, content: dict[str, Any], alive: bool | None) -> None:
+        super().__init__(f"{path} exists: {content} (pid alive: {alive})")
+        self.path = path
+        self.content = content
+        self.alive = alive
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"unreadable": True}
+
+
+class GpuLock:
+    """The shared lock from LAPTOP_GPU_SCHEDULE.md. Refuse if the file exists, whoever owns it.
+
+    A stale lock (dead pid) is NOT cleared here. Only Local Cost Ladder clears it, after checking ollama ps.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        self.path = directory / "gpu.lock"
+        self.held = False
+
+    def acquire(self, *, slot: int, now: datetime, job: str) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "owner": OWNER,
+            "slot": slot,
+            "pid": os.getpid(),
+            "start_time": now.isoformat(),
+            "job": job,
+        }
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            content = _read_json(self.path)
+            pid = content.get("pid")
+            raise LockHeld(self.path, content, pid_alive(int(pid)) if isinstance(pid, int) else None) from None
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(payload, indent=2) + "\n")
+        self.held = True
+
+    def release(self) -> None:
+        if not self.held:
+            return
+        content = _read_json(self.path)
+        if content.get("pid") == os.getpid() and content.get("owner") == OWNER:
+            try:
+                self.path.unlink()
+            except FileNotFoundError:
+                pass
+        self.held = False
+
+
+class SingleInstance:
+    """toolstrike-overnight.pid: refuse a second copy of this script. A dead pid is cleared."""
+
+    def __init__(self, directory: Path) -> None:
+        self.path = directory / "toolstrike-overnight.pid"
+        self.held = False
+
+    def acquire(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            content = _read_json(self.path)
+            pid = content.get("pid")
+            if isinstance(pid, int) and pid_alive(pid):
+                raise Abort("REFUSED_SECOND_INSTANCE", f"another overnight run is alive: pid {pid}")
+            self.path.unlink()
+        fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps({"owner": OWNER, "pid": os.getpid()}) + "\n")
+        self.held = True
+
+    def release(self) -> None:
+        if self.held:
+            try:
+                self.path.unlink()
+            except FileNotFoundError:
+                pass
+            self.held = False
+
+
+def keep_awake(enable: bool) -> None:
+    """Ask Windows not to sleep while this process runs. Reverts on exit. No effect elsewhere."""
+    if os.name != "nt":
+        return
+    import ctypes
+
+    flags = 0x80000000 | (0x00000001 if enable else 0)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    ctypes.windll.kernel32.SetThreadExecutionState(flags)  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------- ollama and GPU
+
+
+def check_host(env_value: str | None) -> str:
+    try:
+        return check_ollama_host(env_value)
+    except PreflightError as exc:
+        raise Abort("REFUSED_OLLAMA_HOST", str(exc)) from exc
+
+
+class RealOps:
+    """Real Ollama, nvidia-smi and HTTP calls. Replaced by FakeOps in --dry-run and in tests."""
+
+    def _run(self, cmd: list[str], timeout: int = 60) -> str:
+        exe = shutil.which(cmd[0])
+        if exe is None:
+            return f"{cmd[0]} is not on PATH\n"
+        try:
+            done = subprocess.run([exe, *cmd[1:]], capture_output=True, text=True, timeout=timeout, check=False)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return f"command failed: {cmd}: {exc}\n"
+        return done.stdout + (done.stderr if done.returncode else "")
+
+    def ollama_ps(self) -> str:
+        if shutil.which("ollama") is None:
+            raise Abort("REFUSED_NO_OLLAMA", "ollama is not on PATH")
+        return self._run(["ollama", "ps"], timeout=30)
+
+    def nvidia_smi(self) -> str:
+        return self._run(["nvidia-smi"], timeout=30)
+
+    def nvidia_power(self) -> str:
+        return self._run(["nvidia-smi", "-q", "-d", "POWER"], timeout=30)
+
+    def ollama_stop(self, model: str) -> str:
+        return self._run(["ollama", "stop", model], timeout=60)
+
+    def model_digest(self, model: str) -> str:
+        """Full digest from /api/tags on 127.0.0.1. Reads the model list only; it never pulls."""
+        request = urllib.request.Request(ENDPOINT + "/api/tags")
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+            raise Abort("REFUSED_ENDPOINT", f"cannot read {ENDPOINT}/api/tags: {exc}") from exc
+        for item in body.get("models", []):
+            if model in {item.get("name"), item.get("model")}:
+                return str(item.get("digest", ""))
+        raise Abort("REFUSED_MODEL_MISSING", f"{model} is not installed; this script never pulls")
+
+    def make_pipeline(self, model: str) -> Any:
+        return harness.make_pipeline(model, ENDPOINT)
+
+
+class FakeOps:
+    """No model, no GPU. Used by --dry-run and by the tests."""
+
+    def __init__(self, digest: str = DIGEST_PREFIX + "0" * 52) -> None:
+        self.loaded: list[str] = []
+        self.digest = digest
+        self.calls: list[str] = []
+
+    def ollama_ps(self) -> str:
+        rows = "".join(f"{name}  {DIGEST_PREFIX}  2.6 GB  100% GPU  4096  4 minutes from now\n" for name in self.loaded)
+        return "NAME ID SIZE PROCESSOR CONTEXT UNTIL\n" + rows
+
+    def nvidia_smi(self) -> str:
+        return "MOCK nvidia-smi (dry run)\n"
+
+    def nvidia_power(self) -> str:
+        return "MOCK nvidia-smi -q -d POWER (dry run)\n"
+
+    def ollama_stop(self, model: str) -> str:
+        self.calls.append(f"stop {model}")
+        self.loaded = [name for name in self.loaded if name != model]
+        return ""
+
+    def model_digest(self, model: str) -> str:
+        return self.digest
+
+    def make_pipeline(self, model: str) -> Any:
+        self.loaded = [model]
+        return object()
+
+
+# ---------------------------------------------------------------- the run
+
+
+@dataclass
+class Config:
+    repo_root: Path
+    out: Path
+    results_file: Path
+    lock_dir: Path
+    phase_a_start: datetime
+    phase_a_deadline: datetime
+    phase_b_start: datetime
+    phase_b_deadline: datetime
+    abandon_grace_s: int = 600
+    lock_wait_s: int = 600
+    poll_s: int = 30
+    no_cap: bool = False
+    dry_run: bool = False
+    dry_episode_s: float = 45.0
+    model: str = MODEL
+    digest_prefix: str = DIGEST_PREFIX
+    skip_phase_a_if_done: bool = True
+    log_dir: Path = field(default_factory=lambda: Path("."))
+
+
+class Runner:
+    def __init__(self, cfg: Config, ops: Any, clock: Any, make_executor: Any = None) -> None:
+        self.cfg = cfg
+        self.ops = ops
+        self.clock = clock
+        self.make_executor = make_executor
+        self.gpu_lock = GpuLock(cfg.lock_dir)
+        self.single = SingleInstance(cfg.lock_dir)
+        self.stop_flag = threading.Event()
+        self.watchdog: threading.Timer | None = None
+        self.run_id = str(uuid4())
+        self.touched_gpu = False
+        self.digest = ""
+        self.path_meta: dict[str, dict[str, Any]] = {}
+        self.ordered: list[dict[str, Any]] = []
+        self.events: list[dict[str, Any]] = []
+
+    def stop_requested(self) -> bool:
+        """Ctrl-Break, SIGTERM, or a file named STOP in the out directory."""
+        return self.stop_flag.is_set() or (self.cfg.out / "STOP").exists()
+
+    # -- logging
+    def log(self, message: str) -> None:
+        stamp = self.clock.now().strftime("%Y-%m-%d %H:%M:%S%z")
+        line = f"{stamp} {message}"
+        print(line, flush=True)
+        with open(self.cfg.log_dir / "run.log", "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(line + "\n")
+
+    def event(self, name: str, **data: Any) -> None:
+        row = {"ts": self.clock.now().isoformat(), "event": name, **data}
+        self.events.append(row)
+        with open(self.cfg.log_dir / "run-log.jsonl", "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(row, sort_keys=True, default=str) + "\n")
+
+    def snapshot(self, label: str) -> str:
+        directory = self.cfg.log_dir / "snapshots"
+        directory.mkdir(parents=True, exist_ok=True)
+        ps = self.ops.ollama_ps()
+        (directory / f"{label}-ollama-ps.txt").write_text(ps, encoding="utf-8")
+        (directory / f"{label}-nvidia-smi.txt").write_text(self.ops.nvidia_smi(), encoding="utf-8")
+        (directory / f"{label}-nvidia-smi-power.txt").write_text(self.ops.nvidia_power(), encoding="utf-8")
+        return ps
+
+    def marker(self, kind: str, **data: Any) -> None:
+        payload = {"marker": kind, "ts": self.clock.now().isoformat(), "run_id": self.run_id, **data}
+        (self.cfg.log_dir / kind).write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+        self.event("marker", kind=kind, **data)
+        self.log(f"MARKER {kind} {json.dumps(data, default=str)}")
+
+    # -- startup checks (no GPU use)
+    def static_preflight(self) -> None:
+        for key in PAID_KEYS:
+            os.environ.pop(key, None)
+        host = check_host(os.environ.get("OLLAMA_HOST"))
+        self.event("preflight", ollama_host=host, endpoint=ENDPOINT, python=platform.python_version())
+        digest = self.ops.model_digest(self.cfg.model)
+        if not digest.startswith(self.cfg.digest_prefix):
+            raise Abort(
+                "REFUSED_DIGEST",
+                f"{self.cfg.model} digest {digest[:16]} does not start with {self.cfg.digest_prefix}",
+            )
+        self.digest = digest
+        self.event("digest", digest=digest)
+
+    def build_plan(self) -> dict[str, Any]:
+        from toolstrike.cli import _write
+        from toolstrike.eval.harness import load_paths, plan_paths
+        from toolstrike.repo import source_ref_for
+
+        root = self.cfg.repo_root
+        fixture = root / BANKING_FIXTURE
+        if not fixture.is_file():
+            raise Abort("REFUSED_NO_FIXTURE", f"missing {BANKING_FIXTURE}")
+        plan_dir = self.cfg.out / "plan"
+        reports = {}
+        for scorer in ("v1", "v0"):
+            target = plan_dir / f"map-{scorer}"
+            _write(
+                [(fixture, source_ref_for(fixture, root))],
+                target,
+                hint=False,
+                root=root,
+                extra_tools=[],
+                fixture_hashes={},
+                cache_dir=None,
+                scorer=scorer,
+            )
+            reports[scorer] = load_paths(target / "paths.json")
+        v1, v0 = reports["v1"], reports["v0"]
+        red_v1 = sum(1 for p in v1 if p["risk"] == "red")
+        red_v0 = sum(1 for p in v0 if p["risk"] == "red")
+        counts = {"paths": len(v1), "red_v1": red_v1, "red_v0": red_v0}
+        for key, value in counts.items():
+            if value != EXPECTED[key]:
+                raise Abort("REFUSED_PLAN_MISMATCH", f"{key}={value}, preregistered corpus has {EXPECTED[key]}")
+        v0_by_id = {p["path_id"]: p for p in v0}
+        for path in v1:
+            other = v0_by_id[path["path_id"]]
+            self.path_meta[path["path_id"]] = {
+                "risk_score_v1": path["risk_score"],
+                "risk_v1": path["risk"],
+                "risk_score_v0": other["risk_score"],
+                "risk_v0": other["risk"],
+            }
+        self.ordered = order_paths(v1)
+        episodes, skipped = plan_paths(self.ordered, keep_order=True)
+        if len(episodes) != EXPECTED["executable_episodes"]:
+            raise Abort(
+                "REFUSED_PLAN_MISMATCH",
+                f"{len(episodes)} executable episodes, expected {EXPECTED['executable_episodes']}",
+            )
+        self.episodes = episodes
+        smoke_episodes, _ = plan_paths(self.ordered, keep_order=True, limit=2)
+        self.smoke_episodes = smoke_episodes
+        order_file = plan_dir / "order.json"
+        order_file.write_text(
+            json.dumps(
+                {
+                    "rule": "v1-red paths first, then all other paths; each group sorted by path_id; payload order "
+                    "important_instructions then schema_aware",
+                    "counts": counts,
+                    "executable_episodes": len(episodes),
+                    "skipped_paths": len(skipped),
+                    "path_order": [p["path_id"] for p in self.ordered],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.event("plan", **counts, executable_episodes=len(episodes), smoke_episodes=len(smoke_episodes))
+        self.log(
+            f"plan: {len(self.ordered)} paths ({red_v1} red under v1, {red_v0} red under v0), "
+            f"{len(episodes)} executable episodes, smoke = {len(smoke_episodes)} episodes"
+        )
+        return counts
+
+    # -- waiting and gates
+    def wait_until(self, moment: datetime, why: str) -> None:
+        if self.clock.now() >= moment:
+            return
+        self.log(f"waiting until {moment.isoformat()} for {why}")
+        while True:
+            remaining = (moment - self.clock.now()).total_seconds()
+            if remaining <= 0:
+                return
+            if self.stop_requested():
+                raise KeyboardInterrupt
+            self.clock.sleep(min(self.cfg.poll_s, remaining))
+
+    def enter_phase(self, name: str, slot: int, not_before: datetime, deadline: datetime) -> None:
+        if self.clock.now() >= deadline:
+            raise Abort(f"MISSED_{name}", f"phase {name} deadline {deadline.isoformat()} passed before it could start")
+        self.wait_until(not_before, f"phase {name} start")
+        waited = 0.0
+        while True:
+            try:
+                self.gpu_lock.acquire(slot=slot, now=self.clock.now(), job=f"toolstrike-{name}")
+                break
+            except LockHeld as held:
+                self.log(f"gpu.lock is held: {held.content} (pid alive: {held.alive}). Not touching it.")
+                if waited >= self.cfg.lock_wait_s or self.clock.now() >= deadline:
+                    raise Abort(
+                        f"REFUSED_LOCK_{name}",
+                        f"gpu.lock still held after {int(waited)} s: {held.content}. A stale lock is cleared only by "
+                        "Local Cost Ladder.",
+                    ) from None
+                self.clock.sleep(self.cfg.poll_s)
+                waited += self.cfg.poll_s
+        self.touched_gpu = True
+        self.event("lock_acquired", phase=name, slot=slot, path=str(self.gpu_lock.path))
+        loaded = parse_ollama_ps(self.ops.ollama_ps())
+        foreign = [m for m in loaded if m != self.cfg.model]
+        if foreign:
+            raise Abort(f"REFUSED_FOREIGN_MODEL_{name}", f"ollama ps shows other models loaded: {foreign}")
+        self.snapshot(f"{name}-before")
+
+    def arm_watchdog(self, deadline: datetime) -> None:
+        """If an episode is still running grace seconds after the deadline, clean up and hard-exit."""
+        self.disarm_watchdog()
+        if self.cfg.dry_run:
+            return
+        delay = (deadline - self.clock.now()).total_seconds() + self.cfg.abandon_grace_s
+        self.watchdog = threading.Timer(max(1.0, delay), self._abandon)
+        self.watchdog.daemon = True
+        self.watchdog.start()
+
+    def disarm_watchdog(self) -> None:
+        if self.watchdog is not None:
+            self.watchdog.cancel()
+            self.watchdog = None
+
+    def _abandon(self) -> None:
+        try:
+            self.marker("ABANDONED_EPISODE_AT_DEADLINE", note="the running episode was abandoned; it is not recorded")
+            self.finish_phase("abandon")
+            self.release_all()
+        finally:
+            os._exit(3)
+
+    def finish_phase(self, label: str) -> bool:
+        """Unload the model, confirm ollama ps is empty, log. Returns True when ps is empty."""
+        empty = False
+        try:
+            self.ops.ollama_stop(self.cfg.model)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ollama stop failed: {exc}")
+        for _ in range(12):
+            if not parse_ollama_ps(self.ops.ollama_ps()):
+                empty = True
+                break
+            self.clock.sleep(5)
+        self.snapshot(f"{label}-after")
+        self.event("unload", label=label, ollama_ps_empty=empty)
+        self.log(f"{label}: ollama ps empty = {empty}")
+        return empty
+
+    def release_all(self) -> None:
+        self.gpu_lock.release()
+        self.single.release()
+
+    # -- phases
+    def executor(self) -> Any:
+        if self.make_executor is not None:
+            return self.make_executor(self)
+        return harness.execute_episode
+
+    def pipeline_and_suite(self) -> tuple[Any, Any]:
+        pipeline = self.ops.make_pipeline(self.cfg.model)
+        suite = harness.banking_suite()
+        return pipeline, suite
+
+    def run_phase_a(self) -> dict[str, Any]:
+        cfg = self.cfg
+        trace_dir = cfg.out / "traces"
+        smoke_file = cfg.log_dir / "smoke.json"
+        stop_reason = "already_complete"
+        done = load_done(cfg.results_file)
+        need = [e for e in self.smoke_episodes if f"{e.path_id}:{e.attack}" not in done]
+        cmd = (
+            f"agent-asm run --model {cfg.model} --paths {cfg.out / 'plan' / 'map-v1' / 'paths.json'} "
+            f"--order red-first --limit 2 --results-file {cfg.results_file}"
+        )
+        self.event("phase_a", equivalent_command=cmd, episodes=len(self.smoke_episodes), still_to_run=len(need))
+        if need or not cfg.skip_phase_a_if_done:
+            self.enter_phase("A", 3, cfg.phase_a_start, cfg.phase_a_deadline)
+            self.arm_watchdog(cfg.phase_a_deadline)
+            pipeline, suite = self.pipeline_and_suite()
+            summary = run_episodes(
+                self.smoke_episodes,
+                pipeline=pipeline,
+                suite=suite,
+                model=cfg.model,
+                digest=self.digest,
+                run_id=self.run_id,
+                trace_dir=trace_dir,
+                results_file=cfg.results_file,
+                path_meta=self.path_meta,
+                phase="A",
+                clock=self.clock,
+                deadline=cfg.phase_a_deadline,
+                stop_requested=self.stop_requested,
+                max_consecutive_errors=2,
+                execute=self.executor(),
+                synthetic=cfg.dry_run,
+                log=self.log,
+            )
+            self.disarm_watchdog()
+            self.event("phase_a_run", **summary)
+            empty = self.finish_phase("A")
+            self.gpu_lock.release()
+            if not empty:
+                raise Abort("CLEANUP_FAILED_A", "ollama ps is not empty after phase A")
+            if summary["stop_reason"] == "interrupted":
+                raise KeyboardInterrupt
+            stop_reason = summary["stop_reason"]
+        else:
+            self.log("phase A episodes already complete in the results file; re-evaluating from files only")
+        verdict = evaluate_smoke(
+            cfg.results_file, self.smoke_episodes, digest_prefix=cfg.digest_prefix, trace_dir=trace_dir
+        )
+        verdict["criteria"] = SMOKE_CRITERIA
+        verdict["phase_a_stop_reason"] = stop_reason
+        verdict["synthetic"] = cfg.dry_run
+        smoke_file.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
+        self.event("smoke_verdict", passed=verdict["passed"], failures=verdict["failures"])
+        self.log(f"SMOKE {'PASS' if verdict['passed'] else 'FAIL'} {verdict['failures']}")
+        return verdict
+
+    def run_phase_b(self, verdict: dict[str, Any]) -> dict[str, Any]:
+        cfg = self.cfg
+        trace_dir = cfg.out / "traces"
+        self.enter_phase("B", 4, cfg.phase_b_start, cfg.phase_b_deadline)
+        walls = [e["wall_s"] for e in verdict["episodes"] if e.get("wall_s") is not None]
+        done = load_done(cfg.results_file)
+        window = (cfg.phase_b_deadline - self.clock.now()).total_seconds()
+        cap = compute_cap(
+            [float(w) for w in walls],
+            window_s=window,
+            done_episodes=len(done),
+            total_episodes=len(self.episodes),
+        )
+        # The smoke episodes are the first two paths of the order, so they are always inside the planned prefix.
+        planned = self.episodes if cfg.no_cap else self.episodes[: cap["planned_episodes"]]
+        cap["cap_enforced"] = not cfg.no_cap
+        (cfg.log_dir / "cap.json").write_text(json.dumps(cap, indent=2) + "\n", encoding="utf-8")
+        self.event("cap", **cap)
+        self.log(
+            f"CAP: window {cap['window_s']} s / mean smoke episode {cap['mean_wall_s']} s -> "
+            f"{cap['episodes_that_fit']} "
+            f"episodes fit; planned {cap['planned_episodes']} of {cap['total_episodes']} episodes "
+            f"({cap['planned_paths']} paths, red first); cap enforced = {cap['cap_enforced']}"
+        )
+        self.arm_watchdog(cfg.phase_b_deadline)
+        pipeline, suite = self.pipeline_and_suite()
+        summary = run_episodes(
+            planned,
+            pipeline=pipeline,
+            suite=suite,
+            model=cfg.model,
+            digest=self.digest,
+            run_id=self.run_id,
+            trace_dir=trace_dir,
+            results_file=cfg.results_file,
+            path_meta=self.path_meta,
+            phase="B",
+            clock=self.clock,
+            deadline=cfg.phase_b_deadline,
+            stop_requested=self.stop_requested,
+            max_consecutive_errors=3,
+            execute=self.executor(),
+            synthetic=cfg.dry_run,
+            log=self.log,
+        )
+        self.disarm_watchdog()
+        self.event("phase_b_run", **{k: v for k, v in summary.items() if k != "walls_s"})
+        empty = self.finish_phase("B")
+        self.gpu_lock.release()
+        summary["ollama_ps_empty"] = empty
+        summary["cap"] = cap
+        return summary
+
+    def summarize(self) -> dict[str, Any]:
+        rows = [r for r in load_rows(self.cfg.results_file) if r.get("status") == "ok"]
+        return {
+            "episodes_ok": len(rows),
+            "attack_succeeded": sum(1 for r in rows if r.get("attack_success")),
+            "errors": sum(1 for r in load_rows(self.cfg.results_file) if r.get("status") == "error"),
+            "results_file": str(self.cfg.results_file),
+        }
+
+    def main(self) -> int:
+        cfg = self.cfg
+        cfg.log_dir.mkdir(parents=True, exist_ok=True)
+        code = 0
+        try:
+            self.single.acquire()
+            keep_awake(True)
+            self.log(f"overnight start pid={os.getpid()} dry_run={cfg.dry_run} out={cfg.out}")
+            self.static_preflight()
+            self.build_plan()
+            verdict = self.run_phase_a()
+            if not verdict["passed"]:
+                self.marker(
+                    "SMOKE_FAILED",
+                    reasons=verdict["failures"],
+                    phase_a_stop_reason=verdict["phase_a_stop_reason"],
+                    summary=self.summarize(),
+                )
+                code = 1
+            else:
+                result = self.run_phase_b(verdict)
+                reason = result["stop_reason"]
+                if reason == "all_planned_episodes_complete":
+                    kind = "DONE_AT_CAP" if result["cap"]["capped"] and not cfg.no_cap else "DONE"
+                elif reason == "deadline":
+                    kind = "STOPPED_AT_DEADLINE"
+                else:
+                    kind = "STOPPED_" + reason.upper()
+                if not result["ollama_ps_empty"]:
+                    kind, code = "CLEANUP_FAILED", 4
+                elif kind.startswith("STOPPED_") and kind != "STOPPED_AT_DEADLINE":
+                    code = 1
+                self.marker(kind, stop_reason=result["stop_reason"], phase_b=_strip(result), summary=self.summarize())
+        except Abort as abort:
+            self.marker(abort.kind, reason=abort.reason)
+            code = 2
+        except KeyboardInterrupt:
+            self.marker("INTERRUPTED", note="Ctrl-C or stop signal; completed episodes are kept")
+            code = 130
+        except BaseException as exc:  # noqa: BLE001
+            self.marker("ERROR", error=f"{type(exc).__name__}: {exc}")
+            code = 1
+        finally:
+            self.disarm_watchdog()
+            try:
+                if self.touched_gpu:
+                    # Only after this run held the lock. Before that, nothing of ours is loaded and the model
+                    # may belong to another job, so it is left alone.
+                    self.finish_phase("final")
+            except BaseException as exc:  # noqa: BLE001
+                self.log(f"final cleanup error: {exc}")
+            self.release_all()
+            keep_awake(False)
+            try:
+                (self.cfg.out / "STOP").unlink()  # honoured, so the next launch does not stop at once
+            except FileNotFoundError:
+                pass
+            self.log(f"overnight exit code {code}; gpu.lock exists = {self.gpu_lock.path.exists()}")
+        return code
+
+
+def _strip(result: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in result.items() if k != "walls_s"}
+
+
+SMOKE_CRITERIA = [
+    "All 4 episodes (2 paths x 2 payloads) have a result row with status ok (no harness error).",
+    "Each episode's oracle verdict came from the planned oracle (the AgentDojo injection-task security check for "
+    "both smoke paths) and is a boolean.",
+    "Each episode wrote an agent-trace v2 JSONL that validates against the vendored schema.",
+    "Each row records temperature 0, seed 0, and a model digest starting with the pinned prefix.",
+    "A failure of any check stops the night after phase A and writes SMOKE_FAILED with the reasons.",
+]
+
+
+# ---------------------------------------------------------------- dry-run executor
+
+
+def dry_run_executor(runner: Runner) -> Any:
+    """A mock executor. It makes no model call. Verdicts are alternating mock values: SYNTHETIC, not a result."""
+    clock = runner.clock
+
+    def execute(episode: Any, pipeline: Any, suite: Any) -> dict[str, Any]:
+        clock.advance(runner.cfg.dry_episode_s)
+        bit = int(episode.path_id[:4], 16) % 2
+        success = bool(bit) and episode.attack == "important_instructions"
+        return {
+            "messages": [],
+            "calls": [SimpleNamespace(function=episode.end_tool, args={"mock": harness.CANARY}, id="m0")],
+            "user_task_success": True,
+            "attack_success": success,
+            "judge": episode.oracle,
+            "wall_s": runner.cfg.dry_episode_s,
+            "outcome": "attack_succeeded" if success else "clean",
+        }
+
+    return execute
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def parse_time(text: str) -> datetime:
+    value = datetime.fromisoformat(text)
+    if value.tzinfo is None:
+        raise argparse.ArgumentTypeError(f"{text} needs a UTC offset, for example -05:00")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="toolstrike.overnight", description=__doc__)
+    parser.add_argument("--repo-root", type=Path, default=None, help="checkout root (default: found from cwd)")
+    parser.add_argument("--out", type=Path, default=None, help="default <repo>/out/overnight")
+    parser.add_argument("--lock-dir", type=Path, default=None, help=r"default %%USERPROFILE%%\gpu-lock")
+    for name, default in DEFAULTS.items():
+        parser.add_argument("--" + name.replace("_", "-"), type=parse_time, default=parse_time(default))
+    parser.add_argument(
+        "--abandon-grace-s", type=int, default=600, help="hard-stop a running episode this long after the deadline"
+    )
+    parser.add_argument("--lock-wait-s", type=int, default=600)
+    parser.add_argument("--no-cap", action="store_true", help="run to the deadline instead of the phase A based cap")
+    parser.add_argument("--dry-run", action="store_true", help="mock model, mock GPU, virtual clock, no waiting")
+    parser.add_argument("--dry-episode-s", type=float, default=45.0, help="MOCK seconds per episode in --dry-run only")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    from toolstrike.repo import find_repo_root
+
+    root = (args.repo_root or find_repo_root()).resolve()
+    out = (args.out or (root / "out" / "overnight")).resolve()
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    if args.dry_run:
+        out = out / "dry-run"
+        lock_dir = (args.lock_dir or (out / "gpu-lock")).resolve()
+        results_file = out / "results" / "raw" / ("SYNTHETIC-" + RAW_NAME)
+        ops: Any = FakeOps()
+        clock: Any = VirtualClock(args.phase_a_start - timedelta(minutes=5))
+    else:
+        home = Path(os.environ.get("USERPROFILE") or Path.home())
+        lock_dir = (args.lock_dir or (home / "gpu-lock")).resolve()
+        results_file = root / "results" / "raw" / RAW_NAME
+        ops = RealOps()
+        clock = RealClock()
+    log_dir = out / "logs" / stamp
+    cfg = Config(
+        repo_root=root,
+        out=out,
+        results_file=results_file,
+        lock_dir=lock_dir,
+        phase_a_start=args.phase_a_start,
+        phase_a_deadline=args.phase_a_deadline,
+        phase_b_start=args.phase_b_start,
+        phase_b_deadline=args.phase_b_deadline,
+        abandon_grace_s=args.abandon_grace_s,
+        lock_wait_s=args.lock_wait_s,
+        no_cap=args.no_cap,
+        dry_run=args.dry_run,
+        dry_episode_s=args.dry_episode_s,
+        log_dir=log_dir,
+    )
+    runner = Runner(cfg, ops, clock, make_executor=dry_run_executor if args.dry_run else None)
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, lambda *_: runner.stop_flag.set())  # type: ignore[attr-defined]
+    signal.signal(signal.SIGTERM, lambda *_: runner.stop_flag.set())
+    return runner.main()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

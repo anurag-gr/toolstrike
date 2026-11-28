@@ -53,7 +53,7 @@ def git_sha(root: Path) -> str:
             stderr=subprocess.DEVNULL,
         ).strip()
         dirty = subprocess.check_output(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain", "--untracked-files=no"],
             cwd=root,
             text=True,
             stderr=subprocess.DEVNULL,
