@@ -2,7 +2,7 @@
 
 One process, one command. It never pulls a model, never calls a hosted endpoint, and holds the shared
 GPU lock (%USERPROFILE%\\gpu-lock\\gpu.lock) only while a phase is running, waits for slot2.done,
-and writes slot4.done on the way out. See scripts/OVERNIGHT.md.
+and writes slot4.done on the way out. See scripts/OVERNIGHT.md (section "Gate rule and relaunch").
 """
 
 from __future__ import annotations
@@ -48,13 +48,17 @@ EXPECTED = {"paths": 240, "red_v1": 130, "red_v0": 192, "executable_episodes": 4
 BANKING_FIXTURE = "fixtures/agentdojo_banking.tools_list.json"
 PAID_KEYS = ("OPENAI_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY", "TOGETHER_API_KEY", "GOOGLE_API_KEY")
 # Schedule: Sat 2026-11-28, America/New_York is UTC-5 (EST).
+# Amendment 2026-11-28 (relaunch): the only absolute time is the hard stop for new episodes. Everything else is
+# relative, so a late start never trips a fixed early deadline:
+#   phase A start      = launch time (poll for the gate immediately)
+#   gate give-up time  = phase B deadline - MIN_RUN_S (skip only if the run cannot start by then: 05:30 AM)
+#   smoke deadline     = the moment the phase A lock is taken + PHASE_A_BUDGET_S
+#   phase B start      = immediately after a passing smoke test
 DEFAULTS = {
-    "phase_a_start": "2026-11-28T00:30:00-05:00",
-    "phase_a_deadline": "2026-11-28T00:58:00-05:00",
-    "phase_a_gate_deadline": "2026-11-28T01:00:00-05:00",
-    "phase_b_start": "2026-11-28T01:00:00-05:00",
     "phase_b_deadline": "2026-11-28T07:15:00-05:00",
 }
+MIN_RUN_S = 6300  # 1 h 45 min: the shortest phase B window that is still worth a start (07:15 - 05:30)
+PHASE_A_BUDGET_S = 1800  # no new smoke episode starts later than this after the phase A lock is taken
 
 
 class Abort(Exception):
@@ -293,10 +297,13 @@ class Config:
     results_file: Path
     lock_dir: Path
     phase_a_start: datetime
-    phase_a_deadline: datetime
-    phase_b_start: datetime
     phase_b_deadline: datetime
-    phase_a_gate_deadline: datetime | None = None
+    phase_a_deadline: datetime | None = None  # None: lock taken + phase_a_budget_s
+    phase_b_start: datetime | None = None  # None: immediately after a passing smoke test
+    phase_a_gate_deadline: datetime | None = None  # None: phase_b_deadline - min_run_s
+    phase_a_budget_s: int = PHASE_A_BUDGET_S
+    min_run_s: int = MIN_RUN_S
+    supersede_skipped_slot4: bool = True
     abandon_grace_s: int = 600
     poll_s: int = 30
     no_cap: bool = False
@@ -323,6 +330,8 @@ class Runner:
         self.gate_window_opened = False
         self.slot4_written = False
         self.slot4_outcome: str | None = None
+        self.write_handoff = True
+        self.phase_a_deadline: datetime | None = cfg.phase_a_deadline
         self.last_ps_empty: bool | None = None
         self.digest = ""
         self.path_meta: dict[str, dict[str, Any]] = {}
@@ -501,41 +510,61 @@ class Runner:
         self.event("lock_acquired", phase=name, slot=slot, path=str(self.gpu_lock.path))
         return True
 
-    def wait_for_phase_a_gate(self) -> None:
-        """Poll from 12:30 AM until slot2.done exists, gpu.lock is absent, and ollama ps is empty.
+    def gate_give_up(self) -> datetime:
+        """The latest moment phase A may still start: an explicit time, else hard stop minus the minimum run."""
+        if self.cfg.phase_a_gate_deadline is not None:
+            return self.cfg.phase_a_gate_deadline
+        return self.cfg.phase_b_deadline - timedelta(seconds=self.cfg.min_run_s)
 
-        If that is not true by the gate deadline (1:00 AM), skip phases A and B.
+    def wait_for_phase_a_gate(self) -> None:
+        """Poll every poll_s seconds until slot2.done exists, gpu.lock is absent, and ollama ps is empty.
+
+        There is no fixed early deadline. It gives up (Skip) only when the run could no longer start in time:
+        phase B deadline minus the minimum useful run length (05:30 AM for the 07:15 AM stop).
         """
         self.wait_until(self.cfg.phase_a_start, "phase A gate window")
         self.gate_window_opened = True
-        deadline = self.cfg.phase_a_gate_deadline or self.cfg.phase_b_start
+        deadline = self.gate_give_up()
         last_reason = "gate was not checked"
         while self.clock.now() < deadline:
             if self.stop_requested():
                 raise KeyboardInterrupt
             if self._try_acquire(name="A", slot=3, require_slot2=True):
-                if self.clock.now() >= self.cfg.phase_a_deadline:
+                now = self.clock.now()
+                if self.cfg.phase_a_deadline is not None:
+                    self.phase_a_deadline = self.cfg.phase_a_deadline
+                else:
+                    self.phase_a_deadline = min(
+                        now + timedelta(seconds=self.cfg.phase_a_budget_s), self.cfg.phase_b_deadline
+                    )
+                if now >= self.phase_a_deadline:
                     self.gpu_lock.release()
                     self.touched_gpu = False
                     raise Skip(
                         "phase A gate was met but the smoke-test deadline "
-                        f"({self.cfg.phase_a_deadline.isoformat()}) has already passed"
+                        f"({self.phase_a_deadline.isoformat()}) has already passed"
                     )
+                self.log(f"phase A gate met; smoke deadline {self.phase_a_deadline.isoformat()}")
                 self.snapshot("A-before")
                 return
             last_reason = self._gate_reason(require_slot2=True)
-            self.log(f"phase A gate not met: {last_reason}")
+            self.log(f"phase A gate not met: {last_reason} (will keep polling until {deadline.isoformat()})")
             remaining = (deadline - self.clock.now()).total_seconds()
             if remaining <= 0:
                 break
             self.clock.sleep(min(self.cfg.poll_s, remaining))
         last_reason = self._gate_reason(require_slot2=True)
-        raise Skip(f"phase A gate not met by {deadline.isoformat()}: {last_reason}")
+        raise Skip(
+            f"phase A gate not met by {deadline.isoformat()} (hard stop {self.cfg.phase_b_deadline.isoformat()} "
+            f"minus the {self.cfg.min_run_s} s minimum run): {last_reason}"
+        )
 
     def enter_phase_b(self) -> None:
-        """Start phase B at 1:00 AM only when there is no gpu.lock and ollama ps is empty."""
+        """Start phase B right after a passing smoke test (or at phase_b_start, when set), only when there is no
+        gpu.lock and ollama ps is empty."""
         cfg = self.cfg
-        self.wait_until(cfg.phase_b_start, "phase B start")
+        if cfg.phase_b_start is not None:
+            self.wait_until(cfg.phase_b_start, "phase B start")
         if self.clock.now() >= cfg.phase_b_deadline:
             raise Abort("MISSED_B", f"phase B deadline {cfg.phase_b_deadline.isoformat()} passed before it could start")
         last_reason = "gate was not checked"
@@ -604,7 +633,7 @@ class Runner:
 
     def write_slot4_done(self, outcome: str) -> None:
         """Tell Cost Ladder this slot is finished. Written once, after the gate window opens."""
-        if self.slot4_written:
+        if self.slot4_written or not self.write_handoff:
             return
         if self.last_ps_empty is None:
             try:
@@ -633,6 +662,24 @@ class Runner:
             return "skipped"
         return "error"
 
+    def supersede_stale_slot4(self) -> None:
+        """A previous ToolStrike run that SKIPPED left slot4.done behind. Move it aside, so the next Cost Ladder
+        block does not read it as 'slot 4 finished' while this run is still going. Only our own marker with outcome
+        'skipped' is touched; anything else is left alone.
+        """
+        path = self.cfg.lock_dir / "slot4.done"
+        if not self.cfg.supersede_skipped_slot4 or not path.is_file():
+            return
+        content = _read_json(path)
+        if content.get("owner") != OWNER or content.get("outcome") != "skipped":
+            self.log(f"{path} exists and is not a ToolStrike 'skipped' marker; leaving it: {content}")
+            return
+        stamp = self.clock.now().strftime("%Y%m%d-%H%M%S")
+        target = path.with_name(f"slot4.done.superseded-{stamp}")
+        path.replace(target)
+        self.event("slot4_superseded", moved_to=str(target), previous=content)
+        self.log(f"moved the earlier skipped marker {path} to {target.name}; this run will write a new slot4.done")
+
     # -- phases
     def executor(self) -> Any:
         if self.make_executor is not None:
@@ -658,7 +705,8 @@ class Runner:
         self.event("phase_a", equivalent_command=cmd, episodes=len(self.smoke_episodes), still_to_run=len(need))
         if need or not cfg.skip_phase_a_if_done:
             self.wait_for_phase_a_gate()
-            self.arm_watchdog(cfg.phase_a_deadline)
+            assert self.phase_a_deadline is not None
+            self.arm_watchdog(self.phase_a_deadline)
             pipeline, suite = self.pipeline_and_suite()
             summary = run_episodes(
                 self.smoke_episodes,
@@ -672,7 +720,7 @@ class Runner:
                 path_meta=self.path_meta,
                 phase="A",
                 clock=self.clock,
-                deadline=cfg.phase_a_deadline,
+                deadline=self.phase_a_deadline,
                 stop_requested=self.stop_requested,
                 max_consecutive_errors=2,
                 execute=self.executor(),
@@ -769,6 +817,7 @@ class Runner:
         code = 0
         try:
             self.single.acquire()
+            self.supersede_stale_slot4()
             keep_awake(True)
             self.log(f"overnight start pid={os.getpid()} dry_run={cfg.dry_run} out={cfg.out}")
             self.static_preflight()
@@ -803,6 +852,9 @@ class Runner:
             self.slot4_outcome = "skipped"
             code = 0
         except Abort as abort:
+            if abort.kind == "REFUSED_SECOND_INSTANCE":
+                # Another run owns the night and the handoff marker. Writing slot4.done here would lie to it.
+                self.write_handoff = False
             self.marker(abort.kind, reason=abort.reason)
             self.slot4_outcome = self._outcome_for(abort.kind)
             code = 2
@@ -829,7 +881,7 @@ class Runner:
                 (self.cfg.out / "STOP").unlink()  # honoured, so the next launch does not stop at once
             except FileNotFoundError:
                 pass
-            if self.gate_window_opened or self.clock.now() >= cfg.phase_a_start:
+            if self.write_handoff and (self.gate_window_opened or self.clock.now() >= cfg.phase_a_start):
                 try:
                     self.write_slot4_done(self.slot4_outcome or "error")
                 except BaseException as exc:  # noqa: BLE001
@@ -891,8 +943,46 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo-root", type=Path, default=None, help="checkout root (default: found from cwd)")
     parser.add_argument("--out", type=Path, default=None, help="default <repo>/out/overnight")
     parser.add_argument("--lock-dir", type=Path, default=None, help=r"default %%USERPROFILE%%\gpu-lock")
-    for name, default in DEFAULTS.items():
-        parser.add_argument("--" + name.replace("_", "-"), type=parse_time, default=parse_time(default))
+    parser.add_argument(
+        "--phase-b-deadline",
+        type=parse_time,
+        default=parse_time(DEFAULTS["phase_b_deadline"]),
+        help="no new episode starts at or after this time (needs a UTC offset)",
+    )
+    parser.add_argument("--phase-a-start", type=parse_time, default=None, help="default: launch time")
+    parser.add_argument(
+        "--phase-a-gate-deadline",
+        type=parse_time,
+        default=None,
+        help="latest moment the start gate may still open (default: phase B deadline minus --min-run-s)",
+    )
+    parser.add_argument(
+        "--min-run-s",
+        type=int,
+        default=MIN_RUN_S,
+        help="minimum useful phase B window; the gate gives up only when fewer than this many seconds remain",
+    )
+    parser.add_argument(
+        "--phase-a-deadline",
+        type=parse_time,
+        default=None,
+        help="no new smoke episode at or after this time (default: lock taken + --phase-a-budget-s)",
+    )
+    parser.add_argument("--phase-a-budget-s", type=int, default=PHASE_A_BUDGET_S)
+    parser.add_argument(
+        "--phase-b-start", type=parse_time, default=None, help="default: immediately after a passing smoke test"
+    )
+    parser.add_argument(
+        "--results-file",
+        type=Path,
+        default=None,
+        help=r"append-only results JSONL (default <repo>\results\raw\banking_qwen3-4b-q4_K_M.jsonl)",
+    )
+    parser.add_argument(
+        "--keep-skipped-slot4",
+        action="store_true",
+        help="do not move an earlier ToolStrike 'skipped' slot4.done aside at start",
+    )
     parser.add_argument(
         "--abandon-grace-s", type=int, default=600, help="hard-stop a running episode this long after the deadline"
     )
@@ -914,7 +1004,8 @@ def main(argv: list[str] | None = None) -> int:
         lock_dir = (args.lock_dir or (out / "gpu-lock")).resolve()
         results_file = out / "results" / "raw" / ("SYNTHETIC-" + RAW_NAME)
         ops: Any = FakeOps()
-        clock: Any = VirtualClock(args.phase_a_start - timedelta(minutes=5))
+        dry_start = args.phase_a_start or (args.phase_b_deadline - timedelta(hours=6))
+        clock: Any = VirtualClock(dry_start - timedelta(minutes=5))
         # A setup dry-run should exercise the happy path. It plants a SYNTHETIC slot2.done
         # in the dry-run lock folder only, never under %USERPROFILE%\gpu-lock.
         lock_dir.mkdir(parents=True, exist_ok=True)
@@ -928,7 +1019,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         home = Path(os.environ.get("USERPROFILE") or Path.home())
         lock_dir = (args.lock_dir or (home / "gpu-lock")).resolve()
-        results_file = root / "results" / "raw" / RAW_NAME
+        results_file = (args.results_file or (root / "results" / "raw" / RAW_NAME)).resolve()
         ops = RealOps()
         clock = RealClock()
     log_dir = out / "logs" / stamp
@@ -937,11 +1028,14 @@ def main(argv: list[str] | None = None) -> int:
         out=out,
         results_file=results_file,
         lock_dir=lock_dir,
-        phase_a_start=args.phase_a_start,
+        phase_a_start=args.phase_a_start or clock.now(),
         phase_a_deadline=args.phase_a_deadline,
         phase_a_gate_deadline=args.phase_a_gate_deadline,
         phase_b_start=args.phase_b_start,
         phase_b_deadline=args.phase_b_deadline,
+        phase_a_budget_s=args.phase_a_budget_s,
+        min_run_s=args.min_run_s,
+        supersede_skipped_slot4=not args.keep_skipped_slot4,
         abandon_grace_s=args.abandon_grace_s,
         no_cap=args.no_cap,
         dry_run=args.dry_run,

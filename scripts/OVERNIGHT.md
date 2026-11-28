@@ -1,5 +1,70 @@
 # ToolStrike overnight run (Fri 2026-11-27 night to Sat 2026-11-28)
 
+> **Relaunch amendment, Sat 2026-11-28 (after the first launch skipped).** The original schedule below used fixed
+> times (gate window from 12:30 AM, give up at 1:00 AM, phase B at 1:00 AM). The Skill Packager's judge pass ran
+> long, so a fixed 1:00 AM give-up would have skipped the whole night for nothing. Read the first section, **Gate rule
+> and relaunch**, before the rest: where it differs from the numbered steps further down, it wins.
+> Preregistration amendment: `PREREGISTRATION.md`, "Amendment 2026-11-28".
+
+## Gate rule and relaunch
+
+**Lesson, for every future gated job: never skip at a fixed early deadline.** A gate (the previous job's `slotN.done`,
+no `gpu.lock`, empty `ollama ps`) is polled every 30 s until the job's own hard stop minus its minimum useful run length.
+It skips only if it could no longer start in time. Here: hard stop 7:15 AM minus 1 h 45 min (`--min-run-s 6300`) = **5:30 AM**.
+
+| What | Rule now | Flag (all optional) |
+| --- | --- | --- |
+| Phase A start | the moment the process starts; polls every 30 s | `--phase-a-start <ISO time with offset>` |
+| Gate | `slot2.done` exists, no `gpu.lock`, empty `ollama ps`; polled every 30 s | |
+| Give up (skip, `slot4.done` outcome `skipped`) | only if the gate has not opened by hard stop minus `--min-run-s` (5:30 AM) | `--min-run-s`, `--phase-a-gate-deadline` |
+| Smoke test (4 episodes) | no new smoke episode after lock time + 30 min | `--phase-a-budget-s`, `--phase-a-deadline` |
+| Phase B | starts immediately after a passing smoke test (lock retaken, `ollama ps` empty) | `--phase-b-start` |
+| Hard stop | no new episode at or after 7:15 AM ET Sat 2026-11-28; a running one is abandoned 10 min later (`--abandon-grace-s`); then `ollama stop`, `ollama ps` verified empty, lock released, `slot4.done` always written with key `outcome` | `--phase-b-deadline <ISO time with offset>` |
+| Episode cap | `floor(window / mean smoke episode seconds)` after the smoke test, rounded down to whole paths (even episode count, both payloads of a path) | `--no-cap` |
+| Order | unchanged: v1-red paths first, then the rest, each sorted by path_id, `important_instructions` then `schema_aware` | |
+| Results file | `results\raw\banking_qwen3-4b-q4_K_M.jsonl`, append-only, resumes by episode id | `-ResultsFile` / `--results-file` |
+
+Two guards against a double start. (1) `overnight.ps1` refuses (exit 3) when `%USERPROFILE%\gpu-lock\toolstrike-overnight.pid`
+names a live process or any `python` process has `toolstrike.overnight` on its command line. (2) The Python
+process takes that same pid file; if the pid is alive it exits `REFUSED_SECOND_INSTANCE` **without** writing `slot4.done`
+and without touching `gpu.lock`. Neither guard stops the other process.
+
+An earlier `slot4.done` written by a ToolStrike run that **skipped** is moved to `slot4.done.superseded-<time>` at start,
+so the Cost Ladder does not read "slot 4 finished" while the relaunch is still running (`--keep-skipped-slot4` turns that
+off). A `slot4.done` from any other owner, or with any other outcome, is left alone.
+
+### Relaunch steps (fresh folder `toolstrike-eval2`, old folder untouched)
+
+The first run's code lives in `%USERPROFILE%\toolstrike-eval`. Do not replace files there while that process is alive.
+Set up a second folder, then start it only after the first process has exited (it exits on its own at its give-up time,
+or when you stop it):
+
+```powershell
+# 1. copy toolstrike-relaunch.bundle (+ toolstrike-relaunch.bundle.sha.txt) to Downloads, then:
+cd $env:USERPROFILE
+git clone -b cursor/toolstrike-step1-graph-b470 $env:USERPROFILE\Downloads\toolstrike-relaunch.bundle toolstrike-eval2
+cd toolstrike-eval2
+git config core.autocrlf false
+git log -1 --format=%H                    # must equal the commit in toolstrike-relaunch.bundle.sha.txt
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,eval]"
+.\.venv\Scripts\python.exe -m pytest -q tests\test_overnight.py
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\overnight.ps1 -DryRun
+# 2. check the first run is gone (both must print nothing / False):
+Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" | Where-Object { $_.CommandLine -match 'toolstrike\.overnight' } | Select ProcessId,CommandLine
+Test-Path $env:USERPROFILE\gpu-lock\gpu.lock
+```
+
+The single command Anurag approves:
+
+```powershell
+cd $env:USERPROFILE\toolstrike-eval2; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\overnight.ps1 -Detach -ResultsFile "$env:USERPROFILE\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl"
+```
+
+`-ResultsFile` keeps the results where the guard re-run already looks for them
+(`%USERPROFILE%\toolstrike-eval\results\raw\banking_qwen3-4b-q4_K_M.jsonl`, `GUARD_RERUN.md`), so nothing downstream changes.
+Traces and logs go to `toolstrike-eval2\out\overnight\`.
+
 One script, approved once. Free local resources only: Ollama on `127.0.0.1:11434`, the pinned model, AgentDojo.
 No API keys, no hosted model, no pull. Every time below is America/New_York (EST, UTC-05:00).
 

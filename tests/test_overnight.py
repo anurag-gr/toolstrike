@@ -47,10 +47,16 @@ def make_runner(
     ops=None,
     deadline_b: str | None = None,
     slot2_done: bool = True,
+    start: str = "2026-11-28T00:30:00-05:00",
+    min_run_s: int | None = None,
+    clock_cls=VirtualClock,
 ):
     times = {key: parse_time(value) for key, value in DEFAULTS.items()}
     if deadline_b:
         times["phase_b_deadline"] = parse_time(deadline_b)
+        if min_run_s is None:
+            min_run_s = 0  # short synthetic windows: the 1 h 45 min minimum would skip at once
+    first = parse_time(start)
     out = tmp_path / "out"
     lock_dir = tmp_path / "gpu-lock"
     if slot2_done:
@@ -60,16 +66,14 @@ def make_runner(
         out=out,
         results_file=out / "results" / "raw" / "SYNTHETIC.jsonl",
         lock_dir=lock_dir,
-        phase_a_start=times["phase_a_start"],
-        phase_a_deadline=times["phase_a_deadline"],
-        phase_a_gate_deadline=times["phase_a_gate_deadline"],
-        phase_b_start=times["phase_b_start"],
+        phase_a_start=first,
         phase_b_deadline=times["phase_b_deadline"],
+        **({"min_run_s": min_run_s} if min_run_s is not None else {}),
         dry_run=True,
         dry_episode_s=episode_s,
         log_dir=out / "logs" / "t",
     )
-    clock = VirtualClock(times["phase_a_start"] - timedelta(minutes=5))
+    clock = clock_cls(first - timedelta(minutes=5))
     runner = Runner(cfg, ops or FakeOps(), clock, make_executor=executor or dry_run_executor)
     return runner, cfg, clock
 
@@ -207,8 +211,9 @@ def test_the_phase_a_cap_decides_which_paths_run(tmp_path):
     assert final_marker(cfg)["marker"] == "DONE_AT_CAP"
     rows = load_rows(cfg.results_file)
     cap = json.loads((cfg.log_dir / "cap.json").read_text())
-    assert cap["capped"] is True and cap["planned_episodes"] == len(rows) == 34
-    assert [r["risk_v1"] for r in rows] == ["red"] * 34
+    assert cap["capped"] is True and cap["planned_episodes"] == len(rows) == 60
+    assert [r["risk_v1"] for r in rows] == ["red"] * 60
+    assert len(rows) % 2 == 0 and cap["planned_episodes"] % 2 == 0
     assert read_slot4(cfg)["outcome"] == "done"
 
 
@@ -289,7 +294,7 @@ def test_ctrl_c_mid_episode_cleans_up(tmp_path):
 
 def test_a_late_start_after_the_gate_deadline_is_skipped(tmp_path):
     runner, cfg, clock = make_runner(tmp_path)
-    clock._now = cfg.phase_a_gate_deadline + timedelta(minutes=1)
+    clock._now = runner.gate_give_up() + timedelta(minutes=1)
     assert runner.main() == 0
     assert final_marker(cfg)["marker"] == "SKIPPED"
     handoff = read_slot4(cfg)
@@ -357,3 +362,151 @@ def test_run_harness_skips_completed_episodes_and_orders_red_first(tmp_path):
     again = run_harness(paths, **kwargs)
     assert again["skipped_done"] == 2 and again["completed"] == 2
     assert len(load_rows(results)) == 4
+
+
+# ---------------------------------------------------------------- relaunch schedule (amendment 2026-11-28)
+
+
+class SlotAppearsClock(VirtualClock):
+    """A virtual clock that plants slot2.done once it has slept past a given time."""
+
+    def __init__(self, start, appear_at, lock_dir):
+        super().__init__(start)
+        self.appear_at = appear_at
+        self.lock_dir = lock_dir
+
+    def sleep(self, seconds):
+        super().sleep(seconds)
+        if self.appear_at is not None and self.now() >= self.appear_at:
+            plant_slot2(self.lock_dir)
+
+
+def make_late_runner(tmp_path, appear: str | None, **kwargs):
+    state = {}
+
+    def factory(start):
+        state["clock"] = SlotAppearsClock(start, parse_time(appear) if appear else None, tmp_path / "gpu-lock")
+        return state["clock"]
+
+    runner, cfg, clock = make_runner(tmp_path, slot2_done=False, clock_cls=factory, **kwargs)
+    return runner, cfg, clock
+
+
+def test_defaults_have_one_absolute_time_and_a_five_thirty_gate_give_up(tmp_path):
+    assert set(DEFAULTS) == {"phase_b_deadline"}
+    runner, cfg, _ = make_runner(tmp_path)
+    assert cfg.phase_b_deadline == parse_time("2026-11-28T07:15:00-05:00")
+    assert runner.gate_give_up() == parse_time("2026-11-28T05:30:00-05:00")
+    assert cfg.phase_b_start is None and cfg.phase_a_deadline is None and cfg.phase_a_gate_deadline is None
+
+
+def test_the_gate_keeps_polling_past_one_am_and_starts_when_slot2_done_appears(tmp_path):
+    runner, cfg, clock = make_late_runner(tmp_path, appear="2026-11-28T03:10:00-05:00")
+    assert runner.main() == 0
+    assert final_marker(cfg)["marker"] == "DONE_AT_CAP"
+    events = [json.loads(line) for line in (cfg.log_dir / "run-log.jsonl").read_text().splitlines()]
+    locks = {e["phase"]: datetime.fromisoformat(e["ts"]) for e in events if e["event"] == "lock_acquired"}
+    assert locks["A"] >= parse_time("2026-11-28T03:10:00-05:00")
+    assert locks["A"] < parse_time("2026-11-28T03:11:00-05:00")  # started at the next 30 s poll
+    # 4 smoke episodes x 45 s, then phase B at once: no fixed 1:00 AM wait, no idle gap.
+    assert (locks["B"] - locks["A"]).total_seconds() < 4 * 45 + 30
+    rows = load_rows(cfg.results_file)
+    cap = json.loads((cfg.log_dir / "cap.json").read_text())
+    assert len(rows) == cap["planned_episodes"] and len(rows) % 2 == 0
+    assert clock.now() <= parse_time("2026-11-28T07:15:00-05:00")
+    handoff = read_slot4(cfg)
+    assert handoff["outcome"] == "done" and handoff["ollama_ps_empty"] is True
+    assert not (cfg.lock_dir / "gpu.lock").exists()
+
+
+def test_a_gate_that_opens_just_before_the_give_up_time_still_runs(tmp_path):
+    runner, cfg, _ = make_late_runner(tmp_path, appear="2026-11-28T05:29:00-05:00")
+    assert runner.main() == 0
+    assert final_marker(cfg)["marker"] == "DONE_AT_CAP"
+    rows = load_rows(cfg.results_file)
+    assert 4 < len(rows) < 480 and len(rows) % 2 == 0
+
+
+def test_the_gate_skips_only_at_the_give_up_time_not_earlier(tmp_path):
+    runner, cfg, clock = make_late_runner(tmp_path, appear=None)
+    assert runner.main() == 0
+    marker = final_marker(cfg)
+    assert marker["marker"] == "SKIPPED"
+    assert "05:30:00" in marker["reason"] and "slot2.done" in marker["reason"]
+    assert clock.now() == parse_time("2026-11-28T05:30:00-05:00")  # polled all night, no 01:00 skip
+    assert runner.ops.calls == []
+    assert read_slot4(cfg)["outcome"] == "skipped"
+
+
+def test_a_gate_that_opens_after_the_give_up_time_is_too_late(tmp_path):
+    runner, cfg, _ = make_late_runner(tmp_path, appear="2026-11-28T05:45:00-05:00")
+    assert runner.main() == 0
+    assert final_marker(cfg)["marker"] == "SKIPPED"
+    assert not (cfg.lock_dir / "gpu.lock").exists()
+
+
+def test_give_up_follows_the_configured_hard_stop_and_minimum_run(tmp_path):
+    runner, cfg, _ = make_runner(tmp_path, deadline_b="2026-11-28T06:00:00-05:00", min_run_s=3600)
+    assert runner.gate_give_up() == parse_time("2026-11-28T05:00:00-05:00")
+    cfg.phase_a_gate_deadline = parse_time("2026-11-28T04:00:00-05:00")
+    assert runner.gate_give_up() == parse_time("2026-11-28T04:00:00-05:00")
+
+
+def test_the_smoke_budget_is_relative_to_the_moment_the_lock_is_taken(tmp_path):
+    runner, cfg, _ = make_late_runner(tmp_path, appear="2026-11-28T04:00:00-05:00")
+    cfg.phase_a_budget_s = 100  # 4 episodes of 45 s do not fit: the third starts after 100 s
+    assert runner.main() == 1
+    assert final_marker(cfg)["marker"] == "SMOKE_FAILED"
+    assert runner.phase_a_deadline.isoformat().startswith("2026-11-28T04:01:")
+    assert read_slot4(cfg)["outcome"] == "smoke_failed"
+
+
+def test_cap_truncates_on_a_pair_boundary_even_with_odd_inputs():
+    for done in (3, 4, 5):
+        cap = compute_cap([45.0, 47.0, 44.0], window_s=4321, done_episodes=done, total_episodes=480)
+        assert cap["planned_episodes"] % 2 == 0 and cap["planned_paths"] * 2 == cap["planned_episodes"]
+    odd_total = compute_cap([45.0], window_s=10**6, done_episodes=0, total_episodes=479)
+    assert odd_total["planned_episodes"] == 478
+
+
+def test_a_second_instance_is_refused_and_does_not_touch_the_handoff_marker(tmp_path):
+    runner, cfg, _ = make_runner(tmp_path)
+    cfg.lock_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.lock_dir / "toolstrike-overnight.pid").write_text(json.dumps({"owner": "ToolStrike", "pid": os.getpid()}))
+    existing = {"owner": "ToolStrike", "outcome": "skipped", "end_time": "x", "ollama_ps_empty": True}
+    (cfg.lock_dir / "slot4.done").write_text(json.dumps(existing), encoding="utf-8")
+    assert runner.main() == 2
+    assert final_marker(cfg)["marker"] == "REFUSED_SECOND_INSTANCE"
+    assert json.loads((cfg.lock_dir / "slot4.done").read_text()) == existing  # not superseded, not rewritten
+    assert json.loads((cfg.lock_dir / "toolstrike-overnight.pid").read_text())["pid"] == os.getpid()
+    assert not (cfg.lock_dir / "gpu.lock").exists()
+    assert not load_rows(cfg.results_file)
+
+
+def test_an_earlier_skipped_slot4_done_is_moved_aside_and_other_markers_are_kept(tmp_path):
+    runner, cfg, _ = make_runner(tmp_path)
+    earlier = {"owner": "ToolStrike", "outcome": "skipped", "end_time": "x", "ollama_ps_empty": True}
+    (cfg.lock_dir / "slot4.done").write_text(json.dumps(earlier), encoding="utf-8")
+    assert runner.main() == 0
+    assert read_slot4(cfg)["outcome"] == "done"
+    kept = list(cfg.lock_dir.glob("slot4.done.superseded-*"))
+    assert len(kept) == 1 and json.loads(kept[0].read_text()) == earlier
+
+    other, cfg2, _ = make_runner(tmp_path / "second")
+    foreign = {"owner": "Skill Packager", "outcome": "skipped"}
+    (cfg2.lock_dir / "slot4.done").write_text(json.dumps(foreign), encoding="utf-8")
+    cfg2.log_dir.mkdir(parents=True)
+    other.supersede_stale_slot4()
+    assert json.loads((cfg2.lock_dir / "slot4.done").read_text()) == foreign
+    assert not list(cfg2.lock_dir.glob("slot4.done.superseded-*"))
+
+
+def test_cli_defaults_are_relative_and_the_hard_stop_is_configurable():
+    from toolstrike.overnight import build_parser
+
+    args = build_parser().parse_args([])
+    assert args.phase_a_start is None and args.phase_b_start is None and args.phase_a_deadline is None
+    assert args.phase_a_gate_deadline is None and args.min_run_s == 6300
+    assert args.phase_b_deadline == parse_time("2026-11-28T07:15:00-05:00")
+    custom = build_parser().parse_args(["--phase-b-deadline", "2026-11-29T06:00:00-05:00", "--min-run-s", "3600"])
+    assert custom.phase_b_deadline == parse_time("2026-11-29T06:00:00-05:00") and custom.min_run_s == 3600
