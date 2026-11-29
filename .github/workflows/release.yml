@@ -1,0 +1,40 @@
+name: Release assets
+
+# When a GitHub release is published, build the sdist and wheel, smoke-test the wheel, and
+# attach them to the release with a SHA-256 checksum file. GitHub-hosted runners and GITHUB_TOKEN only.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install build
+          python -m build
+
+      - name: Smoke-test the built wheel
+        run: |
+          python -m pip install dist/*.whl
+          agent-asm --help
+
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber
