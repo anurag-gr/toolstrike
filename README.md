@@ -223,7 +223,6 @@ flowchart LR
     DA["defensive-ai<br/>defend the host"]
     HOST[("Ollama · MCP servers · Docker API")]
   end
-  TS -- "compiled policy.yaml" --> SG
   TS -. "shared agent-trace format" .-> SG
   SG -. "shared agent-trace format" .-> CL
   DA -- "checks for exposure" --> HOST
