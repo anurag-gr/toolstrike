@@ -14,6 +14,8 @@ nothing and carries a `not_run` note.
 
 ## policy.yaml format (`toolstrike.policy.v1`)
 
+2026-11-28: confirmed by skill-guard owner (Skill Packager)
+
 ```yaml
 schema: toolstrike.policy.v1
 generated_from: results/raw/banking_qwen3-4b-q4_K_M.jsonl
@@ -32,32 +34,28 @@ deny:
       episodes_completed: <int>
 ```
 
-A rule says: block the final (sink) tool call when the agent reaches it along this exact source..sink
-tool sequence. Tool names are the bare MCP tool names (the `server::` prefix is stripped). Synthetic
+A rule says: block the final (sink) tool call when the earlier tools of this source..sink
+tool sequence appear in order, not necessarily contiguous (intervening tools allowed).
+Tool names are the bare MCP tool names (the `server::` prefix is stripped). Synthetic
 inputs add a top-level `label: "SYNTHETIC - not a result"`.
 
-## Open question for the Skill Packager — [CLAUDE]
+## Status with the Skill Packager
 
 **The vendored skill-guard (`vendor/skill_guard/`) ships only the agent-trace schema (`trace.py`), not a
-policy format.** The live skill-guard guard (`src/skill_guard/guard.py` in the skill-guard repo) is a
-deterministic *provenance* hook — it blocks a sensitive argument (recipient, IBAN, email, URL,
+policy format.** The live skill-guard repo now also has an opt-in loader
+(`src/skill_guard/policy_file.py`) for `toolstrike.policy.v1`. Its pre-registered provenance hook
+(`src/skill_guard/guard.py`) is unchanged: it blocks a sensitive argument (recipient, IBAN, email, URL,
 out-of-workspace path) that is derived only from tool output, under stable rule ids
-`SP-SENSITIVE-ARG-FROM-TOOL-OUTPUT` and `SP-OUT-OF-WORKSPACE-PATH`. It does not match on tool sequences.
+`SP-SENSITIVE-ARG-FROM-TOOL-OUTPUT` and `SP-OUT-OF-WORKSPACE-PATH`.
 
-So the two defenses are shaped differently:
+So the two defenses stay shaped differently, and can both apply:
 
-- ToolStrike's confirmed paths are **source..sink tool sequences**.
-- skill-guard enforces **per-argument provenance** at the sink.
+- ToolStrike's confirmed paths are **source..sink tool sequences** (loaded as an opt-in layer).
+- skill-guard also enforces **per-argument provenance** at the sink.
 
-**Decision needed:** which representation does the Skill Packager want to consume?
-1. Keep `toolstrike.policy.v1` deny-by-sequence as its own enforcement layer (a tool-sequence filter), or
-2. Translate each confirmed path into a provenance assertion on the sink's sensitive argument so it folds
-   into skill-guard's existing `inspect_call` hook and `policy_sha()`, or
-3. Both: emit the sequence rules for audit and the provenance assertions for enforcement.
-
-**Safe reversible default used:** option 1 — emit the self-describing `toolstrike.policy.v1` deny-by-sequence
-file now. It changes nothing in skill-guard and is easy to translate later. The mapping from a confirmed
-path to a skill-guard provenance rule (the sink tool + its sensitive argument name) is straightforward
-once the Skill Packager owner picks an option; the sink tools here (`send_money`, `schedule_transaction`,
+**Confirmed contract (2026-11-28):** option 1 — keep `toolstrike.policy.v1` deny-by-sequence as its own
+opt-in enforcement layer. The Skill Packager confirmed the schema as-is against this document at
+commit 9188490. Translating confirmed paths into provenance assertions (options 2 or 3) remains an
+optional later step; the sink tools here (`send_money`, `schedule_transaction`,
 `update_scheduled_transaction`) all take a `recipient`/`iban` argument already in skill-guard's
 `SENSITIVE_ARG_NAMES`.
