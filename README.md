@@ -1,4 +1,21 @@
+<div align="center">
+
 # ToolStrike
+
+**Map every tool-call path in your AI agent, then run the attacks for real.**
+
+Static risk scoring of agent and MCP tool chains · live prompt-injection runs on AgentDojo with a local Qwen3 · confirmed paths compiled into a deny policy · OWASP Agentic Top 10 mapping
+
+[![CI](https://github.com/anurag-gr/toolstrike/actions/workflows/ci.yml/badge.svg)](https://github.com/anurag-gr/toolstrike/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
+[![Runs on local models](https://img.shields.io/badge/models-local%20(Ollama)-black.svg)](#reproduce)
+[![OWASP Agentic Top 10](https://img.shields.io/badge/OWASP-Agentic%20Top%2010%20mapped-d32f2f.svg)](docs/OWASP_MAPPING.md)
+[![Results: pre-registered](https://img.shields.io/badge/results-pre--registered-8957e5.svg)](PREREGISTRATION.md)
+
+[Quickstart](#try-it-in-one-command) · [Results](#results) · [How it works](#how-it-works) · [Prior art](#prior-art) · [Hypotheses](#pre-registered-hypotheses) · [Limitations](#limitations) · [Reproduce](#reproduce)
+
+</div>
 
 ToolStrike maps every tool-call path in an agent. Headline result: [<!--num:headline-->TBD<!--/num-->](results/static_map.json).
 

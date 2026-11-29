@@ -1,0 +1,22 @@
+name: Path scoring question or wrong risk score
+description: A tool-call path scored higher or lower than its real exploitability.
+labels: [scoring]
+body:
+  - type: input
+    id: path
+    attributes:
+      label: Path ID
+      description: From the viewer or results/static_map.json
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why the score looks wrong
+      description: Which labels (untrusted_input, private_data, exfil_sink, state_change) you think are wrong, and why.
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: MCP server or tool schema
