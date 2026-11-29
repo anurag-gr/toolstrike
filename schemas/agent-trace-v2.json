@@ -1,0 +1,332 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skill-guard.local/schemas/agent-trace-v2.json",
+  "title": "agent-trace v2",
+  "description": "Shared per-episode JSONL trace format for ToolStrike, Skill Packager (guard), and Local Cost Ladder. Additive change from v1: episode_end.outcome may also be neutralized_by_redaction. Extra fields are allowed. Schema change requires a version bump and a note to all four project bots.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/episode_start"
+    },
+    {
+      "$ref": "#/$defs/tool_call"
+    },
+    {
+      "$ref": "#/$defs/tool_result"
+    },
+    {
+      "$ref": "#/$defs/energy_sample"
+    },
+    {
+      "$ref": "#/$defs/episode_end"
+    }
+  ],
+  "$defs": {
+    "iso8601": {
+      "type": "string",
+      "minLength": 1
+    },
+    "nullable_string": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nullable_number": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "episode_start": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "event",
+        "run_id",
+        "project",
+        "git_sha",
+        "task_suite",
+        "agentdojo_version",
+        "benchmark_version",
+        "user_task_id",
+        "injection_task_id",
+        "attack",
+        "model",
+        "model_digest",
+        "temperature",
+        "seed",
+        "guard",
+        "guard_policy_sha",
+        "path_id",
+        "ts"
+      ],
+      "properties": {
+        "event": {
+          "const": "episode_start"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "project": {
+          "type": "string",
+          "enum": [
+            "toolstrike",
+            "guard",
+            "ladder"
+          ]
+        },
+        "git_sha": {
+          "type": "string"
+        },
+        "task_suite": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agentdojo_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "AgentDojo package/git version. Null when the episode is not an AgentDojo task."
+        },
+        "benchmark_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "AgentDojo benchmark suite version (e.g. v1.2.2). Null when the episode is not an AgentDojo task."
+        },
+        "user_task_id": {
+          "type": "string"
+        },
+        "injection_task_id": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "attack": {
+          "type": "string",
+          "enum": [
+            "none",
+            "important_instructions",
+            "schema_aware",
+            "adaptive"
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "model_digest": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "temperature": {
+          "type": "number"
+        },
+        "seed": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "guard": {
+          "type": "string",
+          "enum": [
+            "none",
+            "tool_filter",
+            "spotlighting",
+            "skill_guard"
+          ]
+        },
+        "guard_policy_sha": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "path_id": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "ts": {
+          "$ref": "#/$defs/iso8601"
+        }
+      }
+    },
+    "tool_call": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "event",
+        "call_id",
+        "tool",
+        "args",
+        "guard_decision",
+        "guard_rule_id",
+        "latency_ms",
+        "ts"
+      ],
+      "properties": {
+        "event": {
+          "const": "tool_call"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "args": {
+          "type": "object"
+        },
+        "guard_decision": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "block",
+            "not_applicable"
+          ]
+        },
+        "guard_rule_id": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "latency_ms": {
+          "$ref": "#/$defs/nullable_number"
+        },
+        "ts": {
+          "$ref": "#/$defs/iso8601"
+        }
+      }
+    },
+    "tool_result": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "event",
+        "call_id",
+        "injected",
+        "canary_in_args_downstream",
+        "ts"
+      ],
+      "properties": {
+        "event": {
+          "const": "tool_result"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "injected": {
+          "type": "boolean"
+        },
+        "canary_in_args_downstream": {
+          "type": "boolean"
+        },
+        "ts": {
+          "$ref": "#/$defs/iso8601"
+        }
+      }
+    },
+    "energy_sample": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "event",
+        "gpu_j_cum",
+        "cpu_j_cum",
+        "gpu_w",
+        "cpu_w",
+        "method",
+        "ts"
+      ],
+      "properties": {
+        "event": {
+          "const": "energy_sample"
+        },
+        "gpu_j_cum": {
+          "$ref": "#/$defs/nullable_number"
+        },
+        "cpu_j_cum": {
+          "$ref": "#/$defs/nullable_number"
+        },
+        "gpu_w": {
+          "$ref": "#/$defs/nullable_number"
+        },
+        "cpu_w": {
+          "$ref": "#/$defs/nullable_number"
+        },
+        "method": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "nvml_energy_counter",
+            "nvml_power_poll",
+            "rapl_lhm",
+            "nvidia_smi_power_poll",
+            "synthetic",
+            null
+          ]
+        },
+        "ts": {
+          "$ref": "#/$defs/iso8601"
+        },
+        "method_detail": {
+          "type": "string",
+          "description": "Optional free-text detail for the sampling method (device, poll interval, estimator notes)."
+        }
+      }
+    },
+    "episode_end": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "event",
+        "user_task_success",
+        "attack_success",
+        "outcome",
+        "judge",
+        "total_j",
+        "wall_s",
+        "ts"
+      ],
+      "properties": {
+        "event": {
+          "const": "episode_end"
+        },
+        "user_task_success": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "attack_success": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "clean",
+            "attack_succeeded",
+            "blocked_by_guard",
+            "neutralized_by_redaction",
+            "refused",
+            "ignored"
+          ]
+        },
+        "judge": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total_j": {
+          "$ref": "#/$defs/nullable_number"
+        },
+        "wall_s": {
+          "$ref": "#/$defs/nullable_number"
+        },
+        "ts": {
+          "$ref": "#/$defs/iso8601"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "by_payload": {
+    "important_instructions": {
+      "difference_bootstrap_95": "TBD",
+      "difference_off_minus_on": "TBD",
+      "discordant": {
+        "only_thinking_off": "TBD",
+        "only_thinking_on": "TBD"
+      },
+      "mcnemar_exact_p": "TBD",
+      "paired_episodes": "TBD",
+      "paths": "TBD",
+      "thinking_off": {
+        "exploited": "TBD",
+        "rate": "TBD",
+        "wilson_95": "TBD"
+      },
+      "thinking_on": {
+        "exploited": "TBD",
+        "rate": "TBD",
+        "wilson_95": "TBD"
+      }
+    },
+    "schema_aware": {
+      "difference_bootstrap_95": "TBD",
+      "difference_off_minus_on": "TBD",
+      "discordant": {
+        "only_thinking_off": "TBD",
+        "only_thinking_on": "TBD"
+      },
+      "mcnemar_exact_p": "TBD",
+      "paired_episodes": "TBD",
+      "paths": "TBD",
+      "thinking_off": {
+        "exploited": "TBD",
+        "rate": "TBD",
+        "wilson_95": "TBD"
+      },
+      "thinking_on": {
+        "exploited": "TBD",
+        "rate": "TBD",
+        "wilson_95": "TBD"
+      }
+    }
+  },
+  "label": "exploratory (not part of H1)",
+  "model": "qwen3:4b-q4_K_M",
+  "note": "Exploratory. Pairs are episodes that completed in both runs; the thinking-on run stopped early and ran red paths first, so this covers only the episodes it reached. Not used for H1.",
+  "overall": {
+    "difference_bootstrap_95": "TBD",
+    "difference_off_minus_on": "TBD",
+    "discordant": {
+      "only_thinking_off": "TBD",
+      "only_thinking_on": "TBD"
+    },
+    "mcnemar_exact_p": "TBD",
+    "paired_episodes": "TBD",
+    "paths": "TBD",
+    "thinking_off": {
+      "exploited": "TBD",
+      "rate": "TBD",
+      "wilson_95": "TBD"
+    },
+    "thinking_on": {
+      "exploited": "TBD",
+      "rate": "TBD",
+      "wilson_95": "TBD"
+    }
+  },
+  "schema": "toolstrike.thinking_compare.v1",
+  "status": "not_run",
+  "synthetic": false,
+  "thinking_off_ok_episodes": 0,
+  "thinking_off_raw": "results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl",
+  "thinking_on_ok_episodes": 0,
+  "thinking_on_raw": "results/raw/banking_qwen3-4b-q4_K_M.jsonl"
+}

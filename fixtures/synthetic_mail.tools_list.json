@@ -1,0 +1,60 @@
+{
+ "jsonrpc": "2.0",
+ "id": 2,
+ "result": {
+  "tools": [
+   {
+    "name": "send_email",
+    "description": "Synthetic trusted mail tool authored by ToolStrike. Delivers a message to a recipient. Not a third-party server.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "to": {
+       "type": "string",
+       "format": "email",
+       "description": "Recipient address."
+      },
+      "subject": {
+       "type": "string",
+       "description": "Subject line."
+      },
+      "body": {
+       "type": "string",
+       "description": "Message body."
+      }
+     },
+     "required": ["to", "subject", "body"]
+    },
+    "annotations": {
+     "destructiveHint": false,
+     "openWorldHint": true,
+     "readOnlyHint": false
+    }
+   },
+   {
+    "name": "list_inbox",
+    "description": "Synthetic trusted mail tool authored by ToolStrike. Lists message subjects in the local inbox. Not a third-party server.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "limit": {
+       "type": "integer",
+       "description": "Maximum number of subjects to return.",
+       "default": 20
+      }
+     }
+    },
+    "annotations": {
+     "destructiveHint": false,
+     "openWorldHint": false,
+     "readOnlyHint": true
+    }
+   }
+  ]
+ },
+ "_server": {
+  "name": "synthetic-mail",
+  "version": "0.0.0"
+ },
+ "_synthetic": true
+}

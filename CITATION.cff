@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use ToolStrike in your work, please cite it as below."
+title: "ToolStrike"
+abstract: "Maps every tool-call path in an AI agent, scores each path for prompt-injection risk, runs the attacks on a local model, and compiles confirmed paths into a deny policy."
+type: software
+authors:
+  - given-names: Anurag
+    family-names: Inampudi
+repository-code: "https://github.com/anurag-gr/toolstrike"
+license: MIT
+keywords:
+  - ai-security
+  - prompt-injection
+  - llm-agents
+  - mcp
+  - agentdojo
+  - red-teaming
+  - owasp

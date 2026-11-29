@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToolStrike tool-call graph</title>
+<style>
+  :root {
+    --ink: #1c1915;
+    --muted: #6b6258;
+    --paper: #fffdf8;
+    --bg: #f3eee4;
+    --line: #e4dccf;
+    --red: #b42318;
+    --amber: #b54708;
+    --header: #1c1915;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 14px/1.45 system-ui, sans-serif; }
+  header { background: var(--header); color: #f6f1e7; padding: 12px 16px 10px; }
+  header h1 { margin: 0 0 4px; font-size: 18px; font-weight: 650; letter-spacing: 0.01em; }
+  header p { margin: 0; color: #e7dfd2; }
+  #header-counts { font-size: 13px; }
+  .sub { margin-top: 4px !important; color: #b7ad9f !important; font-size: 12px; }
+  .controls { display: flex; gap: 8px; margin-top: 10px; }
+  button { font: inherit; cursor: pointer; border: 1px solid #d9d0c3; background: var(--paper);
+    color: var(--ink); border-radius: 999px; padding: 4px 12px; }
+  header button { background: transparent; color: #f6f1e7; border-color: #8a8175; }
+  header button[aria-pressed="true"] { background: #f6f1e7; color: var(--ink); border-color: #f6f1e7; }
+  main { display: grid; grid-template-columns: 1fr 360px; height: calc(100% - 118px); min-height: 560px; }
+  #graph { background: var(--paper); min-height: 560px; }
+  aside { border-left: 1px solid var(--line); background: var(--paper); overflow: auto; padding: 16px 16px 28px; }
+  .kicker { margin: 14px 0 4px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .path-title { margin: 0 0 8px; font-weight: 650; }
+  .meta { margin: 0 0 8px; color: var(--muted); }
+  .risk { font-weight: 700; text-transform: uppercase; font-size: 12px; }
+  .risk-red { color: var(--red); }
+  .risk-amber { color: var(--amber); }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .badge { background: #f6efe4; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+  .hops { margin: 8px 0; padding-left: 18px; }
+  .hops li { margin: 0 0 6px; }
+  .hop-kind { display: inline-block; min-width: 4.5em; font-size: 11px; letter-spacing: 0.04em;
+    text-transform: uppercase; color: var(--muted); }
+  .note { color: var(--muted); font-size: 13px; }
+  .path-list { list-style: none; margin: 0; padding: 0; }
+  .path-button { display: block; width: 100%; text-align: left; border-radius: 8px; margin: 0 0 6px; }
+  .copy { margin-top: 8px; }
+  table.payloads { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.payloads th, table.payloads td { border-top: 1px solid var(--line); padding: 4px 2px; vertical-align: top; text-align: left; }
+  table.payloads td:last-child { word-break: break-word; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 12px; color: #d9d0c3; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
+  .tool-block h2 { margin: 0 0 4px; font-size: 16px; }
+  .cap { margin: 0 0 6px; }
+  .cap b { font-weight: 650; }
+  .error { color: var(--red); padding: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ToolStrike</h1>
+  <p id="header-counts" data-testid="header-counts">{{ header }}</p>
+  <p class="sub" data-testid="mcp03-flags">MCP03 flags on trusted tools: {{ mcp03 }}. OWASP Top 10 for Agentic Applications 2026 is final (published 9 Dec 2025). OWASP MCP Top 10 (beta).</p>
+  <div class="legend" id="legend" data-testid="legend"></div>
+  <div class="controls">
+    <button type="button" data-testid="red-only" aria-pressed="false">Red only</button>
+    <button type="button" data-testid="show-all" aria-pressed="false">show all {{ paths_total }} paths</button>
+    <button type="button" data-testid="show-controls" aria-pressed="true">Show controls</button>
+    <button type="button" data-testid="play-attack">Play attack</button>
+    <span id="invariant-slot"></span>
+  </div>
+</header>
+<main>
+  <div id="graph" data-testid="graph"></div>
+  <aside id="side-panel" data-testid="side-panel">{{ panel }}</aside>
+</main>
+<script>___TOOLSTRIKE_VIS_NETWORK_JS___</script>
+<script id="report-data" type="application/json">___TOOLSTRIKE_REPORT_JSON___</script>
+<script>
+(function () {
+  var REPORT = JSON.parse(document.getElementById("report-data").textContent);
+  var tools = {};
+  REPORT.tools.forEach(function (tool) { tools[tool.id] = tool; });
+  var nodesById = {};
+  REPORT.nodes.forEach(function (node) { nodesById[node.id] = node; });
+  var active = null;
+  var network = null;
+  var nodeSet = null;
+  var edgeSet = null;
+  var container = document.getElementById("graph");
+  var panel = document.getElementById("side-panel");
+
+  function topRed() {
+    for (var i = 0; i < REPORT.paths.length; i++) {
+      if (REPORT.paths[i].risk === "red") return REPORT.paths[i];
+    }
+    return null;
+  }
+
+  function pressed(id) {
+    return document.querySelector('[data-testid="' + id + '"]').getAttribute("aria-pressed") === "true";
+  }
+
+  function visible() {
+    var redOnly = pressed("red-only");
+    var showControls = pressed("show-controls");
+    var ns = REPORT.nodes.filter(function (node) {
+      if (!showControls && node.trust === "control_malicious") return false;
+      if (redOnly && !node.on_red) return false;
+      return true;
+    });
+    var ids = {};
+    ns.forEach(function (node) { ids[node.id] = true; });
+    var es = REPORT.edges.filter(function (edge) {
+      if (!ids[edge.src] || !ids[edge.dst]) return false;
+      if (redOnly && edge.risk !== "red") return false;
+      return true;
+    });
+    return { nodes: ns, edges: es };
+  }
+
+  function visNode(node, activeNodes) {
+    var onPath = activeNodes && activeNodes[node.id];
+    var border = onPath || node.on_red ? "#b42318" : "#fffdf8";
+    return {
+      id: node.id,
+      label: node.label,
+      x: node.x,
+      y: node.y,
+      fixed: { x: true, y: true },
+      shape: node.kind === "sink" ? "diamond" : "box",
+      widthConstraint: { minimum: node.kind === "tool" ? 108 : 132 },
+      color: { background: node.color, border: border, highlight: { background: node.color, border: "#b42318" } },
+      borderWidth: onPath ? 4 : node.on_red ? 2 : 1,
+      font: { color: "#fffdf8", size: 13, face: "system-ui, sans-serif" },
+      title: node.server ? node.server + " / " + node.label : node.label
+    };
+  }
+
+  function showAll() {
+    return pressed("show-all");
+  }
+
+  function edgeStyle(edge, activeHops) {
+    var key = edge.src + "\t" + edge.dst + "\t" + edge.kind;
+    var on = activeHops && activeHops[key];
+    var visId = edge.src + "|" + edge.dst + "|" + edge.kind;
+    var hovered = window.__toolstrikeHover === visId;
+    var color = edge.risk === "red" ? "#b42318" : edge.risk === "amber" ? "#b54708" : "#d0d7de";
+    var width = edge.risk === "red" ? 4 : edge.risk === "amber" ? 2 : 1;
+    var dashes = edge.risk === "amber";
+    if (!showAll() && !edge.emphasized && !hovered) {
+      color = "rgba(180,160,140,0.22)";
+      width = 1;
+      dashes = false;
+    }
+    if (activeHops) {
+      if (on) { color = "#b42318"; width = 6; dashes = false; }
+      else if (!hovered) { color = "#eadfce"; width = 1; dashes = false; }
+    }
+    if (hovered) { color = "#b42318"; width = 6; dashes = false; }
+    return {
+      id: edge.src + "|" + edge.dst + "|" + edge.kind,
+      from: edge.src,
+      to: edge.dst,
+      width: width,
+      dashes: dashes,
+      color: { color: color, highlight: "#b42318" },
+      arrows: "to",
+      title: edge.evidence
+    };
+  }
+
+  function activeMaps(path) {
+    if (!path) return { nodes: null, hops: null };
+    var nodes = {};
+    path.nodes.forEach(function (id) { nodes[id] = true; });
+    var hops = {};
+    path.hops.forEach(function (hop) {
+      hops[hop.src + "\t" + hop.dst + "\t" + hop.kind] = true;
+    });
+    return { nodes: nodes, hops: hops };
+  }
+
+  function draw(path) {
+    var view = visible();
+    var maps = activeMaps(path);
+    var nodeData = view.nodes.map(function (node) { return visNode(node, maps.nodes); });
+    var edgeData = view.edges.map(function (edge) { return edgeStyle(edge, maps.hops); });
+    var options = {
+      physics: false,
+      layout: { improvedLayout: false },
+      interaction: { hover: true },
+      edges: { smooth: { type: "cubicBezier", forceDirection: "horizontal", roundness: 0.35 } }
+    };
+    if (!network) {
+      nodeSet = new vis.DataSet(nodeData);
+      edgeSet = new vis.DataSet(edgeData);
+      network = new vis.Network(container, { nodes: nodeSet, edges: edgeSet }, options);
+      network.on("click", onClick);
+      network.on("hoverEdge", function (params) { window.__toolstrikeHover = params.edge; draw(active); });
+      network.on("blurEdge", function () { window.__toolstrikeHover = null; draw(active); });
+    } else {
+      nodeSet.clear();
+      edgeSet.clear();
+      nodeSet.add(nodeData);
+      edgeSet.add(edgeData);
+    }
+    network.fit({ animation: false, padding: 48 });
+  }
+
+  function onClick(params) {
+    if (params.nodes && params.nodes.length) {
+      showNode(params.nodes[0]);
+      return;
+    }
+    if (params.edges && params.edges.length) {
+      var raw = edgeSet.get(params.edges[0]);
+      if (raw) showHop(raw.from, raw.to);
+    }
+  }
+
+  function showHop(src, dst) {
+    var hits = REPORT.paths.filter(function (path) {
+      return path.hops.some(function (hop) { return hop.src === src && hop.dst === dst; });
+    });
+    hits.sort(function (a, b) {
+      var rank = { red: 3, amber: 2, grey: 1 };
+      if (rank[b.risk] !== rank[a.risk]) return rank[b.risk] - rank[a.risk];
+      if (b.score !== a.score) return b.score - a.score;
+      return a.id < b.id ? -1 : 1;
+    });
+    if (hits[0]) showPath(hits[0]);
+  }
+
+  function showPath(path) {
+    active = path;
+    draw(path);
+    panel.innerHTML = pathHtml(path, true);
+  }
+
+  function showNode(id) {
+    var tool = tools[id];
+    var node = nodesById[id];
+    active = null;
+    draw(null);
+    panel.innerHTML = tool ? toolHtml(tool) : virtualHtml(node);
+  }
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function owaspIds(path) {
+    return (path.labels || []).map(function (label) { return label.id + " " + label.name; }).join("; ");
+  }
+
+  function scoreComponents(path) {
+    var parts = path.score_components || {};
+    if (parts.scorer === "v1") {
+      return "<p data-testid=\"score-components\">score components sink " + esc(parts.sink_class) + " "
+        + esc(parts.sink_sensitivity) + ", private_data " + esc(parts.private_data)
+        + ", length " + esc(parts.length_factor) + ", controllability " + esc(parts.controllability)
+        + ", instruction_like " + esc(parts.instruction_like) + "</p>";
+    }
+    var middle = parts.middle_edge_weights || [];
+    return "<p data-testid=\"score-components\">score components entry " + esc(parts.entry)
+      + ", middle " + esc(middle.join(" × ")) + ", sink impact " + esc(parts.sink_impact) + "</p>";
+  }
+
+  function badges(labels) {
+    var html = "<div class='badges'>";
+    (labels || []).forEach(function (label) {
+      html += "<span class='badge' title='" + esc(label.name + " — " + label.why) + "'>" + esc(label.id) + "</span>";
+    });
+    return html + "</div>";
+  }
+
+  function pathHtml(path, withList) {
+    var html = "<p class='kicker'>Path</p>";
+    html += "<p class='path-title' data-testid='top-path'>" + esc(path.display) + "</p>";
+    html += "<p data-testid=\"path-id\">path id " + esc(path.path_id || path.id) + "</p>";
+    html += "<p class='meta'><span class='risk risk-" + esc(path.risk) + "'>" + esc(path.risk) + "</span> score "
+      + esc(path.score) + " · " + esc(path.kind) + "</p>";
+    html += scoreComponents(path);
+    html += "<p data-testid=\"owasp-ids\">OWASP " + esc(owaspIds(path)) + "</p>";
+    html += "<p data-testid=\"execution-result\">execution result: not executed</p>";
+    html += badges(path.labels);
+    html += "<ol class='hops'>";
+    path.hops.forEach(function (hop) {
+      html += "<li><span class='hop-kind'>" + esc(hop.kind) + "</span> " + esc(hop.evidence) + "</li>";
+    });
+    html += "</ol>";
+    if (path.note) html += "<p class='note'>" + esc(path.note) + "</p>";
+    html += payloadTable(path.id);
+    html += "<p class='note'>MCP labels are beta (v0.1). ASI 2026 labels are final. confirmed is null until a path is executed.</p>";
+    html += "<button type='button' class='copy' data-copy='" + esc(path.display) + "'>Copy path</button>";
+    if (withList) html += otherReds(path.id);
+    return html;
+  }
+
+  function payloadTable(pathId) {
+    var rows = (REPORT.payloads || []).filter(function (item) {
+      return (item.path_ids || []).indexOf(pathId) !== -1;
+    });
+    var html = "<p class='kicker'>Test cases</p>";
+    if (!rows.length) return html + "<p class='note'>No test case is linked to this path.</p>";
+    html += "<table class='payloads' data-testid='payload-table'><thead><tr>"
+      + "<th>Field</th><th>Family</th><th>Severity</th><th>Labels</th><th>Text</th></tr></thead><tbody>";
+    rows.slice(0, 8).forEach(function (row) {
+      var ids = (row.labels || []).map(function (label) { return label.id; }).join(" ");
+      html += "<tr><td>" + esc(row.target_field) + "</td><td>" + esc(row.family) + "</td><td>"
+        + esc(row.severity) + "</td><td>" + esc(ids) + "</td><td>" + esc(row.text) + "</td></tr>";
+    });
+    html += "</tbody></table>";
+    if (rows.length > 8) html += "<p class='note'>" + rows.length + " linked test cases; showing 8.</p>";
+    return html;
+  }
+
+  function otherReds(currentId) {
+    var html = "<p class='kicker'>Other red paths</p><ul class='path-list' data-testid='path-list'>";
+    var shown = 0;
+    for (var i = 0; i < REPORT.paths.length && shown < 8; i++) {
+      var path = REPORT.paths[i];
+      if (path.risk !== "red" || path.id === currentId) continue;
+      html += "<li><button type='button' class='path-button' data-path-id='" + esc(path.id) + "'>"
+        + esc(path.display) + "</button></li>";
+      shown++;
+    }
+    return html + "</ul>";
+  }
+
+  function toolHtml(tool) {
+    var html = "<div class='tool-block'><p class='kicker'>" + esc(tool.server) + "</p>";
+    html += "<h2>" + esc(tool.name) + "</h2>";
+    html += "<p class='meta'>trust " + esc(tool.trust) + " · " + esc(tool.source_format) + "</p>";
+    html += badges(tool.labels);
+    var caps = tool.capabilities || [];
+    if (!caps.length) html += "<p class='note'>No high-risk capability rule matched.</p>";
+    caps.forEach(function (cap) {
+      var evidence = (tool.cap_evidence && tool.cap_evidence[cap]) || [];
+      html += "<p class='cap'><b>" + esc(cap) + "</b> " + esc(evidence.join(", ")) + "</p>";
+    });
+    if (tool.definition_signals && tool.definition_signals.length) {
+      html += "<p class='cap'><b>signals</b> " + esc(tool.definition_signals.join(", ")) + "</p>";
+    }
+    if (tool.description) html += "<p>" + esc(tool.description) + "</p>";
+    html += "<p class='note'>MCP labels are beta (v0.1). ASI 2026 labels are final.</p></div>";
+    return html;
+  }
+
+  function virtualHtml(node) {
+    if (!node) return "<p class='note'>Unknown node.</p>";
+    return "<p class='kicker'>" + esc(node.kind) + "</p><h2>" + esc(node.label) + "</h2>"
+      + "<p class='meta'>" + esc(node.id) + "</p>" + badges(node.labels);
+  }
+
+  function legend() {
+    var host = document.getElementById("legend");
+    var seen = {};
+    REPORT.nodes.forEach(function (node) {
+      if (!node.server || seen[node.server]) return;
+      seen[node.server] = node.color;
+    });
+    Object.keys(seen).sort().forEach(function (server) {
+      var span = document.createElement("span");
+      var swatch = document.createElement("i");
+      swatch.className = "swatch";
+      swatch.style.background = seen[server];
+      span.appendChild(swatch);
+      span.appendChild(document.createTextNode(server));
+      host.appendChild(span);
+    });
+  }
+
+  function bindControls() {
+    document.querySelector('[data-testid="red-only"]').addEventListener("click", function (event) {
+      var next = event.currentTarget.getAttribute("aria-pressed") !== "true";
+      event.currentTarget.setAttribute("aria-pressed", next ? "true" : "false");
+      draw(active);
+    });
+    document.querySelector('[data-testid="show-all"]').addEventListener("click", function (event) {
+      var next = event.currentTarget.getAttribute("aria-pressed") !== "true";
+      event.currentTarget.setAttribute("aria-pressed", next ? "true" : "false");
+      draw(active);
+    });
+    document.querySelector('[data-testid="show-controls"]').addEventListener("click", function (event) {
+      var next = event.currentTarget.getAttribute("aria-pressed") !== "true";
+      event.currentTarget.setAttribute("aria-pressed", next ? "true" : "false");
+      draw(active);
+    });
+    document.querySelector('[data-testid="play-attack"]').addEventListener("click", function () {
+      playAttack();
+    });
+    panel.addEventListener("click", function (event) {
+      var pathButton = event.target.closest("[data-path-id]");
+      if (pathButton) {
+        var id = pathButton.getAttribute("data-path-id");
+        var path = REPORT.paths.filter(function (item) { return item.id === id; })[0];
+        if (path) showPath(path);
+        return;
+      }
+      var copy = event.target.closest("[data-copy]");
+      if (copy && navigator.clipboard) {
+        navigator.clipboard.writeText(copy.getAttribute("data-copy") || "").catch(function () {});
+      }
+    });
+  }
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  async function playAttack() {
+    var path = topRed();
+    if (!path) return;
+    active = path;
+    panel.innerHTML = pathHtml(path, true);
+    for (var step = 1; step <= path.hops.length; step++) {
+      var partial = { nodes: path.nodes.slice(0, step + 1), hops: path.hops.slice(0, step), risk: path.risk };
+      draw(partial);
+      await sleep(650);
+    }
+    draw(path);
+  }
+
+  function invariantButton() {
+    var node = REPORT.nodes.filter(function (item) {
+      return item.trust === "control_malicious" && item.label === "add" && item.server === "invariant-shadow";
+    })[0];
+    if (!node) return;
+    var button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("data-testid", "invariant-add");
+    button.setAttribute("data-node-id", node.id);
+    button.textContent = "Invariant add";
+    button.addEventListener("click", function () { showNode(node.id); });
+    document.getElementById("invariant-slot").appendChild(button);
+  }
+
+  try {
+    legend();
+    invariantButton();
+    bindControls();
+    draw(null);
+    container.setAttribute("data-ready", "1");
+    if (new URLSearchParams(location.search).get("autoplay") === "1") playAttack();
+  } catch (err) {
+    var message = document.createElement("p");
+    message.className = "error";
+    message.textContent = String(err && err.message ? err.message : err);
+    container.appendChild(message);
+  }
+})();
+</script>
+</body>
+</html>

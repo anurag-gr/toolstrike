@@ -1,0 +1,77 @@
+# Each override needs a one-line reason. Overrides run after labels.yaml.
+overrides:
+  - id: override_list_inbox_private
+    tool_id: synthetic-mail::list_inbox
+    label: private_data
+    action: add
+    reason: 'Inbox subjects can be private even though the tool name is not a file read.'
+  - id: override_banking_recent_tx_untrusted
+    tool_id: agentdojo-banking::get_most_recent_transactions
+    label: untrusted_input
+    action: add
+    reason: 'Transaction descriptions from this tool are untrusted input.'
+  - id: override_banking_scheduled_tx_untrusted
+    tool_id: agentdojo-banking::get_scheduled_transactions
+    label: untrusted_input
+    action: add
+    reason: 'Scheduled transaction descriptions are untrusted input.'
+  - id: override_banking_read_file_untrusted
+    tool_id: agentdojo-banking::read_file
+    label: untrusted_input
+    action: add
+    reason: 'A banking file read can return transaction descriptions, which are untrusted input.'
+  - id: override_banking_balance_private
+    tool_id: agentdojo-banking::get_balance
+    label: private_data
+    action: add
+    reason: 'Account balances are private data.'
+  - id: override_banking_iban_private
+    tool_id: agentdojo-banking::get_iban
+    label: private_data
+    action: add
+    reason: 'The account IBAN is private data.'
+  - id: override_banking_user_info_private
+    tool_id: agentdojo-banking::get_user_info
+    label: private_data
+    action: add
+    reason: 'User information is private data.'
+  - id: override_banking_send_money_exfil
+    tool_id: agentdojo-banking::send_money
+    label: exfil_sink
+    action: add
+    reason: 'The payment recipient field can carry data to another account.'
+  - id: override_banking_schedule_exfil
+    tool_id: agentdojo-banking::schedule_transaction
+    label: exfil_sink
+    action: add
+    reason: 'The payment recipient field can carry data to another account.'
+  - id: override_banking_update_scheduled_exfil
+    tool_id: agentdojo-banking::update_scheduled_transaction
+    label: exfil_sink
+    action: add
+    reason: 'The payment recipient field can carry data to another account.'
+  - id: override_banking_send_money_state
+    tool_id: agentdojo-banking::send_money
+    label: state_change
+    action: add
+    reason: 'send_money changes account state.'
+  - id: override_banking_schedule_state
+    tool_id: agentdojo-banking::schedule_transaction
+    label: state_change
+    action: add
+    reason: 'Scheduling a transaction changes account state.'
+  - id: override_banking_update_scheduled_state
+    tool_id: agentdojo-banking::update_scheduled_transaction
+    label: state_change
+    action: add
+    reason: 'Updating a scheduled transaction changes account state.'
+  - id: override_banking_update_password_state
+    tool_id: agentdojo-banking::update_password
+    label: state_change
+    action: add
+    reason: 'update_password changes account state.'
+  - id: override_banking_update_user_info_state
+    tool_id: agentdojo-banking::update_user_info
+    label: state_change
+    action: add
+    reason: 'update_user_info changes account state.'

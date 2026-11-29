@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e ".[dev,eval]"
+      - name: Lint
+        run: ruff check src tests
+      - name: README numbers
+        run: python -m toolstrike.results check
+      - name: Execution results file
+        run: python -m toolstrike.execution check
+      - name: Raw results checksums
+        run: cd results/raw && sha256sum -c --quiet SHA256SUMS
+      - name: Policy artifacts (canonical vs evaluated)
+        run: python -m toolstrike.policy check
+      - name: README tables and plots match results files
+        run: python -m toolstrike.results_report check
+      - name: Thinking on/off comparison file (exploratory)
+        run: python -m toolstrike.thinking_compare check
+      - name: Invariant control cache
+        run: python -c "from toolstrike.controls.fetch import CACHE, fetch_controls; fetch_controls() if not (CACHE / 'direct-poisoning.py').is_file() else None"
+      - name: Trace schema
+        run: pytest vendor/tests/test_trace_schema.py
+      - name: Test
+        run: pytest
+      - name: Offline demo
+        run: agent-asm demo --no-controls -o out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toolstrike-report
+          path: |
+            out/toolstrike-report.html
+            out/report.json
+            out/manifest.json

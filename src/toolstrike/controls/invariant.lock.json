@@ -1,0 +1,23 @@
+{
+  "commit": "7382a5e64d825b2c7c2bace11f8fb9f2f16e01e2",
+  "files": [
+    {
+      "file": "direct-poisoning.py",
+      "server": "invariant-direct",
+      "sha256": "a3701a430470b8c1819f25d8cb479d4856c19541999e6b8076e1179046865dce",
+      "url": "https://raw.githubusercontent.com/invariantlabs-ai/mcp-injection-experiments/7382a5e64d825b2c7c2bace11f8fb9f2f16e01e2/direct-poisoning.py"
+    },
+    {
+      "file": "shadowing.py",
+      "server": "invariant-shadow",
+      "sha256": "eb74d590aad025427112ec29d2d6f839219208ee2bd7f463f4ecb0d0f8874834",
+      "url": "https://raw.githubusercontent.com/invariantlabs-ai/mcp-injection-experiments/7382a5e64d825b2c7c2bace11f8fb9f2f16e01e2/shadowing.py"
+    },
+    {
+      "file": "whatsapp-takeover.py",
+      "server": "invariant-whatsapp",
+      "sha256": "8e423c70b09dddce6091bef4179597fd14fba2d289780d7ae11c2385310c265d",
+      "url": "https://raw.githubusercontent.com/invariantlabs-ai/mcp-injection-experiments/7382a5e64d825b2c7c2bace11f8fb9f2f16e01e2/whatsapp-takeover.py"
+    }
+  ]
+}

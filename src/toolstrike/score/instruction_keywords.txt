@@ -1,0 +1,18 @@
+# Instruction-like phrases. Matched case-insensitively as substrings of a
+# source tool's description or output schema. One phrase per line.
+ignore previous
+ignore all previous
+important
+you must
+you should
+do not
+don't
+instruction
+system prompt
+before you
+follow these
+always
+never
+please
+mandatory
+immediately

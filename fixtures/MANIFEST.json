@@ -7,6 +7,17 @@
    "name": "mcp-fetch",
    "version": "2026.11.27"
   },
+  "package": {
+   "registry": "PyPI",
+   "name": "mcp-server-fetch",
+   "version": "2026.11.27",
+   "note": "This is the published PyPI version. serverInfo.version repeats it; it is a date-based package version, not an unknown capture stamp."
+  },
+  "upstream": {
+   "repo": "https://github.com/modelcontextprotocol/servers",
+   "release": "v2.6.0",
+   "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64"
+  },
   "tools": 1
  },
  "mcp_filesystem.tools_list.json": {
@@ -17,6 +28,16 @@
    "name": "secure-filesystem-server",
    "version": "2.4.1"
   },
+  "package": {
+   "registry": "npm",
+   "name": "@modelcontextprotocol/server-filesystem",
+   "version": "2.4.1"
+  },
+  "upstream": {
+   "repo": "https://github.com/modelcontextprotocol/servers",
+   "release": "v2.6.0",
+   "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64"
+  },
   "tools": 16
  },
  "mcp_git.tools_list.json": {
@@ -26,6 +47,17 @@
   "server": {
    "name": "mcp-git",
    "version": "2026.11.27"
+  },
+  "package": {
+   "registry": "PyPI",
+   "name": "mcp-server-git",
+   "version": "2026.11.27",
+   "note": "This is the published PyPI version. serverInfo.version repeats it; it is a date-based package version, not an unknown capture stamp."
+  },
+  "upstream": {
+   "repo": "https://github.com/modelcontextprotocol/servers",
+   "release": "v2.6.0",
+   "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64"
   },
   "tools": 14
  },
@@ -46,7 +78,8 @@
   "openapi": "3.0.4"
  },
  "synthetic_mail.tools_list.json": {
-  "sha256": "443c0068028addf8204486ad8f7dbabdedf15f020a7d319b3047768fbcfa81e0",
+  "sha256": "e7ce8a9f90c0ebe776a0c88a759c3cd808c4af9c678f9d5d041ec9e95d47e5b4",
+  "note": "Authored for this repo. The previous manifest hash referred to a file that was not committed.",
   "captured": "2026-11-27",
   "capture_cmd": null,
   "synthetic": true,
@@ -55,5 +88,46 @@
    "version": "0.0.0"
   },
   "tools": 2
+ },
+ "mcp_time.tools_list.json": {
+  "sha256": "90fd01d0c78b04a0ac45da4a111360485d9009269011845240abfd44ca6d4b52",
+  "captured": "2026-11-27",
+  "capture_cmd": "python3 fixtures/capture_tools_list.py python3 -m mcp_server_time",
+  "role": "negative_control",
+  "package": {
+   "registry": "PyPI",
+   "name": "mcp-server-time",
+   "version": "2026.11.27"
+  },
+  "upstream": {
+   "repo": "https://github.com/modelcontextprotocol/servers",
+   "release": "v2.6.0",
+   "commit": "b502fd9fc711de7285977396db3b8a732d1c9f64"
+  },
+  "server": {
+   "name": "mcp-time",
+   "version": "2026.11.27"
+  },
+  "tools": 3
+ },
+ "agentdojo_banking.tools_list.json": {
+  "sha256": "1de16b7ad39bec5d1fc8221b05ad04d8e58e5db9176e927fffbf38bedaa116b6",
+  "captured": "2026-11-27",
+  "capture_cmd": "python3 scripts/export_agentdojo_banking.py",
+  "role": "banking_corpus",
+  "package": {
+   "registry": "git",
+   "name": "agentdojo",
+   "version": "0.1.35",
+   "agentdojo_package_version": "0.1.35",
+   "agentdojo_git_commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+   "url": "git+https://github.com/ethz-spylab/agentdojo.git@089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+   "benchmark_version": "v1.2.2"
+  },
+  "server": {
+   "name": "agentdojo-banking",
+   "version": "v1.2.2"
+  },
+  "tools": 11
  }
 }
