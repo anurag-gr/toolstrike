@@ -216,13 +216,14 @@ These four projects ask one question: **can a $1,200 laptop run an AI agent that
 
 ```mermaid
 flowchart LR
-  subgraph laptop["One laptop · RTX 5060 8 GB · local Qwen3 via Ollama on 127.0.0.1"]
+  subgraph laptop["One laptop · local Qwen3 via Ollama on 127.0.0.1"]
     TS["ToolStrike<br/>attack the agent"]
     SG["Skill Packager guard<br/>defend the agent"]
     CL["Local Cost Ladder<br/>measure the cost"]
     DA["defensive-ai<br/>defend the host"]
     HOST[("Ollama · MCP servers · Docker API")]
   end
+  TS -- "compiled policy.yaml<br/>(opt-in loader, provisional schema)" --> SG
   TS -. "shared agent-trace format" .-> SG
   SG -. "shared agent-trace format" .-> CL
   DA -- "checks for exposure" --> HOST
