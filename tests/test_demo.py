@@ -131,5 +131,13 @@ def test_policy_command_writes_yaml(tmp_path):
 
     doc = yaml.safe_load(out.read_text(encoding="utf-8"))
     assert doc["schema"] == "toolstrike.policy.v1"
-    # no raw run yet on the box -> nothing confirmed, nothing denied
-    assert doc["confirmed_paths"] == 0
+    from toolstrike.execution import RAW_REL
+    from toolstrike.repo import find_repo_root
+
+    if (find_repo_root() / RAW_REL).is_file():
+        # official run present: one deny rule per confirmed path, labeled with the run's model
+        assert doc["confirmed_paths"] == len(doc["deny"]) > 0
+        assert all("qwen3:8b" in rule["reason"] for rule in doc["deny"])
+    else:
+        # no raw run -> nothing confirmed, nothing denied
+        assert doc["confirmed_paths"] == 0

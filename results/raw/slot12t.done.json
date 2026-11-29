@@ -1,0 +1,11 @@
+{
+  "owner": "ToolStrike",
+  "slot": 12,
+  "outcome": "done",
+  "reason": "DONE: 282 of 282 episodes completed",
+  "end_time": "2026-11-28T23:31:52.058494-05:00",
+  "ollama_ps_empty": true,
+  "confirmed_episodes": 282,
+  "episodes_completed": 282,
+  "synthetic": false
+}

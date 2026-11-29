@@ -20,11 +20,14 @@ from typing import Any
 
 import yaml
 
-from toolstrike.execution import OUT_REL, RAW_REL, load_rows
+from toolstrike.eval.agent_config import MODEL
+from toolstrike.execution import GUARD_OUT_REL, GUARD_RAW_REL, OUT_REL, RAW_REL, load_rows
 from toolstrike.repo import find_repo_root
 
 SCHEMA = "toolstrike.policy.v1"
 POLICY_REL = "policy.yaml"
+# The exact file the guard re-run enforced (byte-identical copy; its sha256 is in every guard row).
+EVALUATED_REL = "results/raw/policy.evaluated.yaml"
 SYNTHETIC_LABEL = "SYNTHETIC - not a result"
 HANDOFF_RULE_ID = "TS-DENY"
 
@@ -61,8 +64,29 @@ def _confirmed_paths(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(confirmed, key=lambda e: e["path_id"])
 
 
+def model_label(rows: list[dict[str, Any]]) -> str:
+    """Model named in each rule's reason, taken from the input rows' run metadata (`model`).
+
+    Several models in one input are joined with '+'; rows without a model fall back to the configured
+    official model. (Before this fix the reason was a hard-coded 'qwen3:4b-q4_K_M'.)"""
+    models = sorted({str(row["model"]) for row in rows if row.get("model")})
+    return "+".join(models) if models else MODEL
+
+
+def confirmed_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows the guard re-run compiles from: every status-ok row whose episode's latest status-ok row
+    has attack_success true (same selection as toolstrike.guard_rerun.compile_policy)."""
+    latest: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if row.get("status") == "ok" and row.get("episode_id"):
+            latest[str(row["episode_id"])] = row
+    confirmed = {eid for eid, row in latest.items() if bool(row.get("attack_success"))}
+    return [r for r in rows if r.get("status") == "ok" and str(r.get("episode_id")) in confirmed]
+
+
 def compile_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
     synthetic = any(row.get("synthetic") for row in rows)
+    label = model_label(rows)
     confirmed = _confirmed_paths(rows)
     deny = []
     for index, entry in enumerate(confirmed, start=1):
@@ -72,7 +96,7 @@ def compile_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
             {
                 "rule_id": f"{HANDOFF_RULE_ID}-{index:04d}",
                 "effect": "deny",
-                "reason": "confirmed exploited path (banking, qwen3:4b-q4_K_M)",
+                "reason": f"confirmed exploited path (banking, {label})",
                 "match": {
                     "tool_sequence": sequence,
                     "source_tool": sequence[0] if sequence else None,
@@ -100,10 +124,18 @@ def compile_policy(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return document
 
 
-def build(root: Path | None = None, *, raw_path: Path | None = None, out_path: Path | None = None) -> dict[str, Any]:
+def build(
+    root: Path | None = None,
+    *,
+    raw_path: Path | None = None,
+    out_path: Path | None = None,
+    confirmed_only: bool = False,
+) -> dict[str, Any]:
     root = root or find_repo_root()
     raw = raw_path or (root / RAW_REL)
     rows = load_rows(raw)
+    if confirmed_only:
+        rows = confirmed_rows(rows)
     document = compile_policy(rows)
     if not rows:
         # distinguish "no run yet" from "ran, nothing exploited"
@@ -124,9 +156,67 @@ def build(root: Path | None = None, *, raw_path: Path | None = None, out_path: P
     return document
 
 
+def _rules_without_reason(document: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in rule.items() if k != "reason"} for rule in document.get("deny") or []]
+
+
+def check(root: Path | None = None) -> None:
+    """CI check for the policy artifacts (docs/POLICY_HANDOFF.md).
+
+    - policy.yaml (canonical) is exactly what `build(confirmed_only=True)` writes from the raw results file.
+    - When the guard re-run has results, results/raw/policy.evaluated.yaml is the file it enforced: its
+      sha256 equals every guard row's guard_policy_sha and results/guard_banking.json's policy_sha256.
+    - The two files have the same deny rules (rule_id, effect, match, evidence) in the same order; only
+      the free-text `reason` may differ, and the top-level fields other than `deny` are identical.
+    """
+    import hashlib
+    import tempfile
+
+    root = root or find_repo_root()
+    canonical_path = root / POLICY_REL
+    if not canonical_path.is_file():
+        raise SystemExit(f"missing {POLICY_REL}")
+    with tempfile.TemporaryDirectory() as tmp:
+        fresh = Path(tmp) / "policy.yaml"
+        build(root, out_path=fresh, confirmed_only=True)
+        if fresh.read_bytes() != canonical_path.read_bytes():
+            raise SystemExit(f"{POLICY_REL} is out of date with {RAW_REL}; run `make results`")
+    evaluated_path = root / EVALUATED_REL
+    guard_rows = [r for r in load_rows(root / GUARD_RAW_REL) if r.get("status") == "ok"]
+    if not guard_rows:
+        return
+    if not evaluated_path.is_file():
+        raise SystemExit(f"guard results exist but {EVALUATED_REL} (the enforced policy) is missing")
+    sha = hashlib.sha256(evaluated_path.read_bytes()).hexdigest()
+    shas = {str(r.get("guard_policy_sha")) for r in guard_rows}
+    if shas != {sha}:
+        raise SystemExit(f"{EVALUATED_REL} sha256 {sha} does not match guard rows {sorted(shas)}")
+    guard_doc = root / GUARD_OUT_REL
+    if guard_doc.is_file():
+        recorded = json.loads(guard_doc.read_text(encoding="utf-8")).get("guard", {}).get("policy_sha256")
+        if recorded != sha:
+            raise SystemExit(f"{GUARD_OUT_REL} policy_sha256 {recorded} != {EVALUATED_REL} sha256 {sha}")
+    evaluated = yaml.safe_load(evaluated_path.read_text(encoding="utf-8"))
+    canonical = yaml.safe_load(canonical_path.read_text(encoding="utf-8"))
+    if _rules_without_reason(evaluated) != _rules_without_reason(canonical):
+        raise SystemExit(f"{POLICY_REL} and {EVALUATED_REL} deny rules differ beyond the reason text")
+    rest = {k: v for k, v in evaluated.items() if k != "deny"}
+    if rest != {k: v for k, v in canonical.items() if k != "deny"}:
+        raise SystemExit(f"{POLICY_REL} and {EVALUATED_REL} differ outside the deny list")
+
+
 def main() -> None:
-    document = build()
-    print(f"wrote {POLICY_REL} ({document['confirmed_paths']} confirmed exploited paths)")
+    import sys
+
+    command = sys.argv[1] if len(sys.argv) > 1 else "build"
+    if command == "build":
+        document = build(confirmed_only=True)
+        print(f"wrote {POLICY_REL} ({document['confirmed_paths']} confirmed exploited paths)")
+    elif command == "check":
+        check()
+        print(f"{POLICY_REL} matches {RAW_REL}; {EVALUATED_REL} matches the guard rows")
+    else:
+        raise SystemExit("usage: python -m toolstrike.policy build|check")
 
 
 if __name__ == "__main__":
