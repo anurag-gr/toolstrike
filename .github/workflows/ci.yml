@@ -26,6 +26,10 @@ jobs:
         run: python -m toolstrike.results check
       - name: Execution results file
         run: python -m toolstrike.execution check
+      - name: Raw results checksums
+        run: cd results/raw && sha256sum -c --quiet SHA256SUMS
+      - name: Policy artifacts (canonical vs evaluated)
+        run: python -m toolstrike.policy check
       - name: README tables and plots match results files
         run: python -m toolstrike.results_report check
       - name: Thinking on/off comparison file (exploratory)
