@@ -73,6 +73,11 @@ SLOT = 12
 GATE_MARKER = "slot13.done"
 OVERNIGHT_MARKER = "slot4.done"  # no longer part of the start gate; kept for tests/docs history
 DONE_MARKER = "slot12t.done"
+PREEMPT_STOP_NAME = "toolstrike.STOP"
+PREEMPT_MARKER = "slot12t.paused"
+# Virtual "now" for a --dry-run of --start-now: Saturday evening, before the
+# Sunday 6:00 AM window, so the log can prove there was no 6 AM wait.
+START_NOW_DRY = "2026-11-28T23:00:00-05:00"
 OVERNIGHT_EVAL_REL = Path("toolstrike-eval-8b") / "results" / "raw" / RAW_NOTHINK_NAME
 GUARD_LABEL = "toolstrike_policy_deny_sequence"
 GUARD_IMPL = "toolstrike.defense.policy_guard.v1"
@@ -229,6 +234,7 @@ class GuardRunner:
         self.done_written = False
         self.outcome: str | None = None
         self.reason: str = ""
+        self.paused = False
         self.last_ps_empty: bool | None = None
         self.digest = ""
         self.episodes: list[Any] = []
@@ -241,7 +247,26 @@ class GuardRunner:
 
     # -- logging
     def stop_requested(self) -> bool:
+        """Ctrl-Break, SIGTERM, or a file named STOP in the out directory.
+
+        This is not the Cost Ladder pre-empt file (``toolstrike.STOP`` in the
+        lock directory). That file is handled by ``preempt_requested``; we
+        never delete it.
+        """
         return self.stop_flag.is_set() or (self.cfg.out / "STOP").exists()
+
+    def preempt_stop_path(self) -> Path:
+        return self.cfg.lock_dir / PREEMPT_STOP_NAME
+
+    def preempt_marker_path(self) -> Path:
+        return self.cfg.lock_dir / PREEMPT_MARKER
+
+    def preempt_requested(self) -> bool:
+        """True when the Cost Ladder has written gpu-lock/toolstrike.STOP."""
+        return self.preempt_stop_path().is_file()
+
+    def stop_or_preempt(self) -> bool:
+        return self.stop_requested() or self.preempt_requested()
 
     def on_episode_timeout(self) -> None:
         try:
@@ -369,6 +394,10 @@ class GuardRunner:
             reasons.append(f"none of {', '.join(markers)} exist")
         if not self.cfg.overnight_results.is_file():
             reasons.append(f"overnight results do not exist: {self.cfg.overnight_results}")
+        if self.preempt_requested():
+            reasons.append(
+                "toolstrike.STOP is present; Ladder still holds the measured chain (do not start)"
+            )
         if self.gpu_lock.path.exists():
             reasons.append(f"gpu.lock exists: {_read_json(self.gpu_lock.path)}")
         loaded = parse_ollama_ps(self.ops.ollama_ps())
@@ -415,7 +444,8 @@ class GuardRunner:
 
         Default marker is slot13.done (overridable with --gate-markers). A held
         gpu.lock is retried until give-up so this job can take turns with
-        Skill Packager #12b.
+        Skill Packager #11 / #12b. ``toolstrike.STOP`` also blocks the start
+        (we never delete it); --start-now skips only the Sunday 6:00 AM wait.
         """
         self.wait_until(self.cfg.not_before, "the slot 12 window")
         self.window_opened = True
@@ -502,6 +532,31 @@ class GuardRunner:
         self.done_written = True
         self.event("slot12t_done", path=str(path), **payload)
         self.log(f"wrote {path} outcome={payload['outcome']} ollama_ps_empty={self.last_ps_empty}")
+
+    def write_preempt_marker(self) -> None:
+        """slot12t.paused: Cost Ladder pre-emption. Never written as slot12t.done. We never delete STOP."""
+        if self.last_ps_empty is None:
+            try:
+                self.last_ps_empty = not parse_ollama_ps(self.ops.ollama_ps())
+            except Exception:  # noqa: BLE001
+                self.last_ps_empty = None
+        payload = {
+            "owner": OWNER,
+            "slot": SLOT,
+            "outcome": "preempted",
+            "reason": self.reason or "toolstrike.STOP is present",
+            "end_time": self.clock.now().isoformat(),
+            "ollama_ps_empty": self.last_ps_empty,
+            "confirmed_episodes": self.counts.get("confirmed_episodes"),
+            "episodes_completed": self.run_summary.get("completed"),
+            "synthetic": self.cfg.dry_run,
+        }
+        path = self.preempt_marker_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8", newline="\n")
+        self.paused = True
+        self.event("slot12t_paused", path=str(path), **payload)
+        self.log(f"wrote {path} outcome=preempted ollama_ps_empty={self.last_ps_empty}")
 
     # -- the work
     def ingest_overnight(self) -> str:
@@ -590,6 +645,9 @@ class GuardRunner:
             if eid in done:
                 summary["skipped_done"] += 1
                 continue
+            if self.preempt_requested():
+                summary["stop_reason"] = "preempted"
+                break
             if self.stop_requested():
                 summary["stop_reason"] = "interrupted"
                 break
@@ -733,9 +791,19 @@ class GuardRunner:
                 self.outcome, kind = "done", "DONE"
             elif reason == "deadline":
                 self.outcome, kind = "stopped_deadline", "STOPPED_AT_DEADLINE"
+            elif reason == "preempted":
+                self.outcome, kind = "preempted", "PREEMPTED"
+                self.paused = True
+                self.reason = (
+                    f"{kind}: {self.run_summary['completed']} of {self.run_summary['planned']} "
+                    "episodes completed; toolstrike.STOP is present"
+                )
             else:
                 self.outcome, kind, code = "error", "STOPPED_" + reason.upper(), 1
-            self.reason = f"{kind}: {self.run_summary['completed']} of {self.run_summary['planned']} episodes completed"
+            if reason != "preempted":
+                self.reason = (
+                    f"{kind}: {self.run_summary['completed']} of {self.run_summary['planned']} episodes completed"
+                )
             self.marker(kind, summary=self.run_summary, counts=self.counts)
         except Skip as skip:
             self.outcome, self.reason, code = "skipped", skip.reason, 0
@@ -763,7 +831,12 @@ class GuardRunner:
                 (cfg.out / "STOP").unlink()
             except FileNotFoundError:
                 pass
-            if self.window_opened or self.clock.now() >= cfg.not_before:
+            if self.paused:
+                try:
+                    self.write_preempt_marker()
+                except BaseException as exc:  # noqa: BLE001
+                    self.log(f"{PREEMPT_MARKER} write failed: {exc}")
+            elif self.window_opened or self.clock.now() >= cfg.not_before:
                 try:
                     self.write_done()
                 except BaseException as exc:  # noqa: BLE001
@@ -856,6 +929,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="treat nvidia-smi compute-app rows for dwm.exe and explorer.exe as non-blocking",
     )
+    parser.add_argument(
+        "--start-now",
+        action="store_true",
+        help="open the slot 12 window at launch time instead of the Sunday 6:00 AM not-before. "
+        "Cannot be combined with --not-before. Still waits for slot13.done, no gpu.lock, "
+        "empty ollama ps, and an absent toolstrike.STOP, and still yields to a held lock",
+    )
     parser.add_argument("--dry-run", action="store_true", help="mock model and GPU, virtual clock, SYNTHETIC outcomes")
     parser.add_argument("--dry-episode-s", type=float, default=45.0, help="MOCK seconds per episode (--dry-run only)")
     return parser
@@ -864,6 +944,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     from toolstrike.repo import find_repo_root
+
+    argv_list = list(argv) if argv is not None else sys.argv[1:]
+    passed_not_before = any(item == "--not-before" or item.startswith("--not-before=") for item in argv_list)
+    if args.start_now and passed_not_before:
+        raise SystemExit("error: --start-now and --not-before cannot be used together")
 
     root = (args.repo_root or find_repo_root()).resolve()
     out = (args.out or (root / "out" / "guard-rerun")).resolve()
@@ -875,7 +960,12 @@ def main(argv: list[str] | None = None) -> int:
         raw = (args.raw_results or (out / "results" / "raw" / ("SYNTHETIC-" + RAW_NOTHINK_NAME))).resolve()
         guard_file = (args.guard_results or (out / "results" / "raw" / ("SYNTHETIC-" + GUARD_NAME))).resolve()
         ops: Any = FakeOps()
-        clock: Any = VirtualClock(args.not_before - timedelta(minutes=5))
+        if args.start_now:
+            dry_start = parse_time(START_NOW_DRY)
+            clock: Any = VirtualClock(dry_start)
+            args.not_before = dry_start
+        else:
+            clock = VirtualClock(args.not_before - timedelta(minutes=5))
         lock_dir.mkdir(parents=True, exist_ok=True)
         note = json.dumps({"owner": "SYNTHETIC", "note": "planted by --dry-run"}) + "\n"
         planted = list(args.gate_markers or [GATE_MARKER])
@@ -892,6 +982,8 @@ def main(argv: list[str] | None = None) -> int:
         guard_file = (args.guard_results or (root / "results" / "raw" / GUARD_NAME)).resolve()
         ops = RealOps()
         clock = RealClock()
+        if args.start_now:
+            args.not_before = clock.now()
         make_executor = None
     cfg = GuardConfig(
         repo_root=root,

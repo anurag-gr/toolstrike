@@ -6,14 +6,12 @@ The guard uses the **same qwen3:8b thinking-off config** as slot #13 (digest pin
 
 `%USERPROFILE%\toolstrike-eval-8b\results\raw\banking_qwen3-8b.nothink.jsonl`
 
-into this checkout. Launch with `-AllowDisplayProcs` on this WDDM laptop. The Sunday 6:00 AM ET not-before, Monday 5:00 AM give-up, Monday 6:45 AM hard stop, and `slot12t.done` handoff are unchanged. Do not point this at `toolstrike-eval-nothink`.
+into this checkout. Launch with `-AllowDisplayProcs` on this WDDM laptop. The default Sunday 6:00 AM ET not-before remains unless you pass `-Now` / `--start-now` (amendment 2026-11-28 ~11:00 PM ET), which opens the window at launch time. Monday 5:00 AM give-up, Monday 6:45 AM hard stop, and `slot12t.done` on a normal finish are unchanged. `toolstrike.STOP` is honored (handoff `slot12t.paused`; we never delete STOP). The guard still yields to a held `gpu.lock` (Skill Packager #11 / #12b). Do not point this at `toolstrike-eval-nothink`.
 
 ```powershell
 cd $env:USERPROFILE\toolstrike-guard
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\guard_rerun.ps1 -AllowDisplayProcs -Detach
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\guard_rerun.ps1 -Now -AllowDisplayProcs -Detach
 ```
-
-If the official run finishes before Sunday 6:00 AM ET, launch anyway; the process waits for the window and for `slot13.done`. Override `--not-before` only if a same-session start is separately approved.
 
 The historical `slot12a.done` / 4B path notes below are left for the record.
 

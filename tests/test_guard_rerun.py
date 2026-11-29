@@ -425,3 +425,79 @@ def test_marker_names_match_the_schedule(name):
     schedule = Path("/workspace/gpu-schedule/LAPTOP_GPU_SCHEDULE.md")
     if schedule.is_file():
         assert name in schedule.read_text(encoding="utf-8")
+
+
+def test_start_now_and_not_before_cannot_be_combined():
+    with pytest.raises(SystemExit, match="cannot be used together"):
+        gr.main(["--start-now", "--not-before", "2026-11-29T06:00:00-05:00", "--dry-run"])
+
+
+def test_start_now_opens_the_window_at_launch_time(tmp_path):
+    """--start-now (guard_rerun.ps1 -Now) skips the Sunday 6:00 AM wait."""
+    out = tmp_path / "out"
+    assert (
+        gr.main(
+            [
+                "--dry-run",
+                "--start-now",
+                "--dry-episode-s",
+                "1",
+                "--repo-root",
+                str(REPO),
+                "--out",
+                str(out),
+                "--allow-display-procs",
+            ]
+        )
+        == 0
+    )
+    log = next((out / "dry-run" / "logs").glob("*/run.log")).read_text()
+    assert gr.START_NOW_DRY in log or "23:00:00" in log
+    assert "waiting until 2026-11-29T06:00:00" not in log
+    done_path = out / "dry-run" / "gpu-lock" / gr.DONE_MARKER
+    assert done_path.is_file()
+    assert json.loads(done_path.read_text(encoding="utf-8"))["outcome"] == "done"
+    first_lock = next(
+        json.loads(line)
+        for line in next((out / "dry-run" / "logs").glob("*/run-log.jsonl")).read_text().splitlines()
+        if '"lock_acquired"' in line
+    )
+    assert datetime.fromisoformat(first_lock["ts"]) < NOT_BEFORE
+
+
+def test_toolstrike_stop_blocks_the_gate_and_is_never_deleted(tmp_path):
+    runner = make(tmp_path, start=NOT_BEFORE, give_up=NOT_BEFORE + timedelta(minutes=10))
+    stop = runner.cfg.lock_dir / gr.PREEMPT_STOP_NAME
+    stop.write_text("ladder\n", encoding="utf-8")
+    assert runner.main() == 0
+    done = marker(runner)
+    assert done["outcome"] == "skipped"
+    assert "toolstrike.STOP" in done["reason"]
+    assert stop.is_file()  # we never delete Cost Ladder STOP
+    assert load_rows(runner.cfg.guard_results) == []
+    assert runner.ops.calls == []
+    assert not (runner.cfg.lock_dir / gr.PREEMPT_MARKER).exists()
+
+
+def test_toolstrike_stop_mid_run_writes_paused_not_done(tmp_path):
+    runner = make(tmp_path, start=NOT_BEFORE, episode_s=1.0)
+    stop = runner.cfg.lock_dir / gr.PREEMPT_STOP_NAME
+
+    original = runner.run_episodes
+
+    def run_then_stop(guard, pipeline, suite):
+        stop.write_text("ladder\n", encoding="utf-8")
+        return original(guard, pipeline, suite)
+
+    runner.run_episodes = run_then_stop  # type: ignore[method-assign]
+    assert runner.main() == 0
+    assert stop.is_file()
+    paused = runner.cfg.lock_dir / gr.PREEMPT_MARKER
+    assert paused.is_file()
+    payload = json.loads(paused.read_text(encoding="utf-8"))
+    assert payload["outcome"] == "preempted"
+    assert not (runner.cfg.lock_dir / gr.DONE_MARKER).exists()
+    assert runner.paused is True
+    # At least the first episode may have completed before the next-loop preemption check.
+    # The point is we stopped, wrote paused, and left STOP in place.
+    assert not runner.gpu_lock.path.exists()

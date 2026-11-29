@@ -11,12 +11,14 @@
 # %USERPROFILE%\gpu-lock\slot13.done, an absent gpu.lock (retries politely if #12b holds it), an empty
 # `ollama ps`, the optional -AllowDisplayProcs compute-apps allowlist, and the overnight results file (default
 # %USERPROFILE%\toolstrike-eval-8b\results\raw\banking_qwen3-8b.nothink.jsonl)
-# from Sun 6:00 AM, copies that file into this checkout (never modifying the source), gives up at Mon 5:00 AM
-# (writes slot12t.done "skipped"), and always writes slot12t.done on the way out.
+# from Sun 6:00 AM (or immediately with -Now / --start-now), copies that file into this checkout (never modifying the source), gives up at Mon 5:00 AM
+# (writes slot12t.done "skipped"), and always writes slot12t.done on the way out unless Cost Ladder
+# toolstrike.STOP pre-empts it (handoff is slot12t.paused; we never delete STOP).
 # See scripts\GUARD_RERUN.md.
 param(
   [switch]$DryRun,
   [switch]$Detach,
+  [switch]$Now,
   [switch]$AllowDisplayProcs,
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$Extra
@@ -39,6 +41,7 @@ $env:PYTHONIOENCODING = "utf-8"
 
 $argList = @("-m", "toolstrike.guard_rerun")
 if ($DryRun) { $argList += "--dry-run" }
+if ($Now) { $argList += "--start-now" }
 if ($AllowDisplayProcs) { $argList += "--allow-display-procs" }
 if ($Extra) { $argList += $Extra }
 

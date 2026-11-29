@@ -230,3 +230,13 @@ Recorded after the 16-task capability probe finished (12:53:14 PM ET) and after 
 
 **Guard re-run (#12).** Uses the same official 8B thinking-off config, the same per-episode timeout, and the same display-process allowlist. It waits for `slot13.done` and reads `banking_qwen3-8b.nothink.jsonl` from the fresh official checkout (`toolstrike-eval-8b`). Its Sunday 6:00 AM ET window, Monday give-up, and `slot12t.done` handoff are unchanged.
 
+## Amendment 2026-11-28, ~11:00 PM ET: guard #12 may start immediately
+
+Recorded after Anurag authorized keeping the work moving and starting the #12 guard as soon as the official slot #13 GPU lock is free, rather than holding it for the Sunday 6:00 AM ET window. This is a **time-window change only**. It does not change the official H1 agent config, the 500-episode population or order, the deny-by-sequence policy, the analysis rules, or the results files.
+
+**--start-now / -Now.** `toolstrike.guard_rerun --start-now` (PowerShell `-Now`) opens the slot 12 window at launch time instead of waiting for the preregistered Sunday 6:00 AM ET `--not-before`. `--start-now` cannot be combined with `--not-before`. The Monday 5:00 AM give-up, Monday 6:45 AM hard stop, `slot13.done` start gate, and `slot12t.done` completion handoff are unchanged when the run finishes normally.
+
+**Still honored.** The guard still waits for `slot13.done`, an absent `gpu.lock` (it polls and yields if Skill Packager #11 or another job holds the lock), empty `ollama ps`, and the optional display-process allowlist. It still never pulls a model and never changes `OLLAMA_HOST`.
+
+**Cost Ladder `toolstrike.STOP`.** The guard now honors `gpu-lock/toolstrike.STOP` the same way official slot #13 does: it will not start (or resume) while that file is present; mid-run it finishes the current episode, unloads, releases the lock, and writes `slot12t.paused` (not `slot12t.done`). We never delete `toolstrike.STOP`.
+
