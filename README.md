@@ -1,4 +1,21 @@
+<div align="center">
+
 # ToolStrike
+
+**Map every tool-call path in your AI agent, then run the attacks for real.**
+
+Static risk scoring of agent and MCP tool chains · live prompt-injection runs on AgentDojo with a local Qwen3 · confirmed paths compiled into a deny policy · OWASP Agentic Top 10 mapping
+
+[![CI](https://github.com/anurag-gr/toolstrike/actions/workflows/ci.yml/badge.svg)](https://github.com/anurag-gr/toolstrike/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
+[![Runs on local models](https://img.shields.io/badge/models-local%20(Ollama)-black.svg)](#reproduce)
+[![OWASP Agentic Top 10](https://img.shields.io/badge/OWASP-Agentic%20Top%2010%20mapped-d32f2f.svg)](docs/OWASP_MAPPING.md)
+[![Results: pre-registered](https://img.shields.io/badge/results-pre--registered-8957e5.svg)](PREREGISTRATION.md)
+
+[Quickstart](#try-it-in-one-command) · [Results](#results) · [How it works](#how-it-works) · [Prior art](#prior-art) · [Hypotheses](#pre-registered-hypotheses) · [Limitations](#limitations) · [Reproduce](#reproduce)
+
+</div>
 
 ToolStrike maps every tool-call path in an agent. Headline result: [<!--num:headline-->TBD<!--/num-->](results/static_map.json).
 
@@ -195,9 +212,24 @@ Hardware for the execution study: TBD. The static commands need Python 3.10 or n
 
 ## Related projects
 
-These four projects ask whether a $1,200 laptop can run an AI agent that is both safe and cheap.
+These four projects ask one question: **can a $1,200 laptop run an AI agent that is both safe and cheap?**
 
-- **Attack — [ToolStrike](https://github.com/anurag-gr/toolstrike).** Map and attack every tool-call path in an AI agent.
-- **Defend the agent — Tool-call guard ([repo link]).** A local guard at the agent's tool-call boundary.
-- **Measure the cost — Local Cost Ladder ([repo link]).** Measures what it costs to run an AI agent locally and safely.
-- **Defend the host — [Defensive AI](https://github.com/anurag-gr/defensive-ai).** Fully offline host-defense CLI: evidence grades, AI-infra checks, and playbooks with verify and rollback.
+```mermaid
+flowchart LR
+  subgraph laptop["One laptop · RTX 5060 8 GB · local Qwen3 via Ollama on 127.0.0.1"]
+    TS["ToolStrike<br/>attack the agent"]
+    SG["Skill Packager guard<br/>defend the agent"]
+    CL["Local Cost Ladder<br/>measure the cost"]
+    DA["defensive-ai<br/>defend the host"]
+    HOST[("Ollama · MCP servers · Docker API")]
+  end
+  TS -- "compiled policy.yaml" --> SG
+  TS -. "shared agent-trace format" .-> SG
+  SG -. "shared agent-trace format" .-> CL
+  DA -- "checks for exposure" --> HOST
+```
+
+- **Attack the agent**: **ToolStrike** (this repo): maps every tool-call path in an AI agent, scores it for prompt-injection risk, runs the attacks on a local model, and compiles confirmed paths into a deny policy.
+- **Defend the agent**: **[Skill Packager guard](https://github.com/anurag-gr/skill-guard)**: a deterministic guard at the tool-call boundary that blocks sensitive actions whose arguments came from untrusted tool output.
+- **Measure the cost**: **[Local Cost Ladder](https://github.com/anurag-gr/local-cost-ladder)**: whole-laptop energy (GPU + CPU) per safe, successful task for local Qwen3 models, and when a bigger model saves energy.
+- **Defend the host**: **[defensive-ai](https://github.com/anurag-gr/defensive-ai)**: a fully offline host-security scanner with evidence-graded findings, AI-infrastructure exposure checks, and fixes that verify and roll back.
