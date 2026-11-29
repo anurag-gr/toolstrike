@@ -216,7 +216,7 @@ These four projects ask one question: **can a $1,200 laptop run an AI agent that
 
 ```mermaid
 flowchart LR
-  subgraph laptop["One laptop · RTX 5060 8 GB · local Qwen3 via Ollama on 127.0.0.1"]
+  subgraph laptop["One laptop · local Qwen3 via Ollama on 127.0.0.1"]
     TS["ToolStrike<br/>attack the agent"]
     SG["Skill Packager guard<br/>defend the agent"]
     CL["Local Cost Ladder<br/>measure the cost"]
