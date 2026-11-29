@@ -70,7 +70,7 @@ def build(root: Path | None = None) -> dict[str, Any]:
             "asr": "TBD",
             "model_digest": "TBD",
         },
-        "gif": {"path": "docs/demo.gif", "label": SYNTHETIC_LABEL},
+        "gif": {"path": "docs/demo-report-SYNTHETIC.gif", "label": SYNTHETIC_LABEL},
     }
     destination = root / "results" / "static_map.json"
     destination.parent.mkdir(parents=True, exist_ok=True)

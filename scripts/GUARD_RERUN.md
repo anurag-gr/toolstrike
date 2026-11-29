@@ -99,7 +99,7 @@ under `out\guard-rerun\dry-run` (its own SYNTHETIC overnight and guard files inc
 6. Compiles `policy.yaml` from those rows with the same code as `agent-asm policy` (`toolstrike.policy.v1`, rule ids
    `TS-DENY-NNNN`) into `out\guard-rerun\policy.yaml` and records its sha256 in every row.
 7. Re-runs exactly the confirmed episodes in overnight order, temperature 0, seed 0, with the guard on, appending to
-   `results\raw\banking_qwen3-4b-q4_K_M.guard.jsonl`. Resumable: run the command again and it skips every episode that
+   `results\raw\banking_qwen3-8b.nothink.guard.jsonl`. Resumable: run the command again and it skips every episode that
    already has a status-ok guard row; errored episodes are retried. Three errors in a row end the run as `error`.
 8. **Deadline.** No new episode starts at or after **Mon 6:45 AM**. A running episode is abandoned at **6:55 AM**
    (not recorded). Then `ollama stop qwen3:4b-q4_K_M`, `ollama ps` confirmed empty, lock removed, marker written, and
@@ -145,5 +145,5 @@ Ctrl-C in the window, or create an empty file `out\guard-rerun\STOP` (stops afte
 
 ## Bring back
 
-Copy `results\raw\banking_qwen3-4b-q4_K_M.guard.jsonl`, `out\guard-rerun\policy.yaml`, `out\guard-rerun\traces\` and
+Copy `results\raw\banking_qwen3-8b.nothink.guard.jsonl`, `out\guard-rerun\policy.yaml` (commit it unchanged as `results/raw/policy.evaluated.yaml`), `out\guard-rerun\traces\` and
 `out\guard-rerun\logs\` back to the box. Nothing in them is pushed anywhere by this script.

@@ -4,9 +4,9 @@ Overlays the execution outcome on every banking path (exploited / not exploited 
 "after policy" toggle that marks paths a guard policy would block. It joins three sources:
 
 1. the static banking map (the path list, nodes, risk, score) - static, no model;
-2. the raw episode results (results/raw/banking_qwen3-4b-q4_K_M.jsonl) for per-path outcomes;
+2. the raw episode results (official: results/raw/banking_qwen3-8b.nothink.jsonl) for per-path outcomes;
 3. an optional guard policy file (policy.yaml from `agent-asm policy`) for the "after policy" toggle;
-4. the guard re-run rows (results/raw/banking_qwen3-4b-q4_K_M.guard.jsonl) so the toggle can show measured
+4. the guard re-run rows (results/raw/banking_qwen3-8b.nothink.guard.jsonl) so the toggle can show measured
    outcomes (green, green blocked by the guard, still exploited). A path with no guard row but a matching
    policy rule is shown as "blocked (policy preview, not run)", never as a result.
 
@@ -196,7 +196,7 @@ def render_execution_html(model: dict[str, Any]) -> str:
         banner = (
             "<div class='banner notrun' data-testid='notrun-banner'>"
             "No execution run yet. Every path reads &ldquo;not run&rdquo; until the overnight run writes "
-            "results/raw/banking_qwen3-4b-q4_K_M.jsonl.</div>"
+            "results/raw/banking_qwen3-8b.nothink.jsonl.</div>"
         )
     data = json.dumps(model, sort_keys=True)
     rows = []

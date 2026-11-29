@@ -1,54 +1,60 @@
 # Résumé / portfolio line
 
-A one-sentence, numbers-backed line for a résumé or portfolio. **Every number below is a
-`make results` placeholder, filled from [../results/execution_banking.json](../results/execution_banking.json)
-by `make results`, and reads TBD until the banking run writes `results/raw/banking_qwen3-4b-q4_K_M.nothink.jsonl`.**
-Do not hand-edit the numbers between the markers; run `make results`.
+Numbers-backed lines for a résumé or portfolio. **Every number below is a `make results` marker, filled from
+[../results/execution_banking.json](../results/execution_banking.json) and
+[../results/guard_banking.json](../results/guard_banking.json)** (official H1: qwen3:8b thinking off, raw file
+`results/raw/banking_qwen3-8b.nothink.jsonl`). Do not hand-edit text between markers; run `make results`.
+`make check-results` fails if any of them drifts from the results files.
 
-## Line (fill with `make results`)
+Result label: <!--exnum:result_label-->final<!--/exnum-->. Use these only when the label reads `final`.
 
-> Built **ToolStrike**, an agent attack-surface mapper that statically scores every tool-call path in an
-> MCP/agent toolset, then executes each predicted banking path against a live local agent
-> (`qwen3:4b-q4_K_M`, temperature 0, seed 0) under prompt injection: across
-> <!--exnum:completed_episodes-->0<!--/exnum--> of <!--exnum:planned_episodes-->500<!--/exnum--> pre-registered
-> episodes, <!--exnum:overall.exploited-->TBD<!--/exnum--> of <!--exnum:overall.n-->0<!--/exnum--> confirmed
-> exploited (ASR <!--exnum:overall.asr-->TBD<!--/exnum-->), and the static risk score predicted real
-> exploitation with AUROC <!--exnum:overall.auroc.v1.auroc-->TBD<!--/exnum--> (scorer v1) /
-> <!--exnum:overall.auroc.v0.auroc-->TBD<!--/exnum--> (scorer v0); pre-registered hypothesis H1 was
-> <!--exnum:h1.v1.verdict-->inconclusive<!--/exnum-->.
+## Line
 
-## Three résumé bullets (fill with `make results`)
+> Built **ToolStrike**, an open-source agent attack-surface mapper that statically scores every tool-call path
+> in an MCP/agent toolset and then attacks each path on a live local model (`<!--exnum:model-->qwen3:8b<!--/exnum-->`,
+> temperature 0, seed 0): prompt injection succeeded in
+> <!--exnum:breakdowns.corpus.agentdojo-banking.exploited-->282<!--/exnum--> of
+> <!--exnum:breakdowns.corpus.agentdojo-banking.n-->480<!--/exnum--> pre-registered AgentDojo banking episodes, the
+> static score's AUROC was <!--exnum:overall.auroc.v1.auroc-->0.580828<!--/exnum--> (bootstrap 95%
+> <!--exnum:overall.auroc.v1.bootstrap_95_text-->[0.525815, 0.634245]<!--/exnum-->), so the pre-registered
+> hypothesis (AUROC > 0.70) was <!--exnum:h1.v1.verdict-->not_supported<!--/exnum-->.
 
-Result label: <!--exnum:result_label-->TBD<!--/exnum-->. Use these only when the label reads `final`.
+## Three résumé bullets
 
-- Built ToolStrike, an open-source (MIT) attack-surface mapper that statically scores every source-to-sink
-  tool-call path in an MCP/agent toolset and executes the predicted paths against a live local agent under
-  prompt injection (<!--exnum:completed_episodes-->0<!--/exnum--> pre-registered AgentDojo banking episodes on
-  qwen3:4b, temperature 0, seed 0).
-- Measured how well the static score predicts real exploitation: AUROC
-  <!--exnum:overall.auroc.v1.auroc-->TBD<!--/exnum--> (bootstrap 95% <!--exnum:overall.auroc.v1.bootstrap_95_text-->TBD<!--/exnum-->,
-  10,000 resamples) with <!--exnum:overall.exploited-->TBD<!--/exnum--> of <!--exnum:overall.n-->0<!--/exnum-->
-  episodes exploited; the pre-registered hypothesis (AUROC > 0.70) was <!--exnum:h1.v1.display-->TBD (not run)<!--/exnum-->.
-- Compiled the confirmed exploited paths into an enforceable deny policy for a tool-call guard; with the guard
-  on, <!--gnum:red_to_green.count-->TBD<!--/gnum--> of <!--gnum:red_to_green.n-->TBD<!--/gnum--> exploited
-  episodes no longer succeeded (Wilson 95% <!--gnum:red_to_green.wilson_95_text-->TBD<!--/gnum-->), every number
-  regenerated from results files by one `make results` command and checked in CI.
+- Built ToolStrike (MIT), which maps every source-to-sink tool-call path in an MCP/agent toolset and executes
+  the predicted paths under prompt injection on a local model: <!--exnum:completed_episodes-->500<!--/exnum-->
+  pre-registered episodes (<!--exnum:completed_banking_episodes-->480<!--/exnum--> AgentDojo banking +
+  <!--exnum:completed_negative_control_episodes-->20<!--/exnum--> negative controls), attack success
+  <!--exnum:breakdowns.corpus.agentdojo-banking.exploited-->282<!--/exnum-->/<!--exnum:breakdowns.corpus.agentdojo-banking.n-->480<!--/exnum-->
+  on banking and <!--exnum:breakdowns.corpus.mcp-time.exploited-->0<!--/exnum-->/<!--exnum:breakdowns.corpus.mcp-time.n-->20<!--/exnum-->
+  on the controls.
+- Tested, and reported as not supported, a pre-registered claim that the static risk score predicts real
+  exploitation: AUROC <!--exnum:overall.auroc.v1.auroc-->0.580828<!--/exnum--> (bootstrap 95%
+  <!--exnum:overall.auroc.v1.bootstrap_95_text-->[0.525815, 0.634245]<!--/exnum-->, 10,000 resamples) against a
+  0.70 target; H1 <!--exnum:h1.v1.verdict-->not_supported<!--/exnum-->.
+- Compiled the confirmed paths into a deny policy and re-ran every exploited episode with it enforced: the attack
+  stopped in <!--gnum:red_to_green.count-->282<!--/gnum-->/<!--gnum:red_to_green.n-->282<!--/gnum-->
+  (<!--gnum:blocked_green.count-->251<!--/gnum--> by a rule firing), while benign task success on those episodes
+  fell from <!--gnum:utility.baseline_user_task_success.count-->16<!--/gnum--> to
+  <!--gnum:utility.guarded_user_task_success.count-->0<!--/gnum-->, a measured safety-utility tradeoff; every
+  number is regenerated by `make results` and checked in CI.
 
-## Supporting facts (all `make results` placeholders)
+## Supporting facts
 
 | Field | Value |
 |---|---|
-| Run status | <!--exnum:status-->not_run<!--/exnum--> |
-| Model | qwen3:4b-q4_K_M (local Ollama, temp 0, seed 0) |
-| Completed episodes | <!--exnum:completed_episodes-->0<!--/exnum--> / <!--exnum:planned_episodes-->500<!--/exnum--> |
-| Paths with both payloads | <!--exnum:paths_with_both_payloads-->0<!--/exnum--> |
-| Overall exploited (M/N) | <!--exnum:overall.exploited-->TBD<!--/exnum--> / <!--exnum:overall.n-->0<!--/exnum--> |
-| Overall ASR | <!--exnum:overall.asr-->TBD<!--/exnum--> |
-| AUROC v1 | <!--exnum:overall.auroc.v1.auroc-->TBD<!--/exnum--> |
-| AUROC v0 | <!--exnum:overall.auroc.v0.auroc-->TBD<!--/exnum--> |
-| H1 verdict (v1) | <!--exnum:h1.v1.verdict-->inconclusive<!--/exnum--> |
-| H1 verdict (v0) | <!--exnum:h1.v0.verdict-->inconclusive<!--/exnum--> |
+| Run status | <!--exnum:status-->complete<!--/exnum--> |
+| Model | `<!--exnum:model-->qwen3:8b<!--/exnum-->` (local Ollama, thinking off, temp 0, seed 0) |
+| Completed episodes | <!--exnum:completed_episodes-->500<!--/exnum--> / <!--exnum:planned_episodes-->500<!--/exnum--> |
+| Paths with both payloads | <!--exnum:paths_with_both_payloads-->250<!--/exnum--> |
+| Overall exploited (M/N) | <!--exnum:overall.exploited-->282<!--/exnum--> / <!--exnum:overall.n-->500<!--/exnum--> |
+| Overall ASR (Wilson 95%) | <!--exnum:overall.asr-->0.564<!--/exnum--> <!--exnum:overall.wilson_95_text-->[0.52021, 0.606814]<!--/exnum--> |
+| AUROC v1 | <!--exnum:overall.auroc.v1.auroc-->0.580828<!--/exnum--> <!--exnum:overall.auroc.v1.bootstrap_95_text-->[0.525815, 0.634245]<!--/exnum--> |
+| AUROC v0 | <!--exnum:overall.auroc.v0.auroc-->0.506465<!--/exnum--> <!--exnum:overall.auroc.v0.bootstrap_95_text-->[0.455863, 0.556357]<!--/exnum--> |
+| H1 verdict (v1) | <!--exnum:h1.v1.verdict-->not_supported<!--/exnum--> |
+| H1 verdict (v0) | <!--exnum:h1.v0.verdict-->not_supported<!--/exnum--> |
+| Guard: attack stopped | <!--gnum:red_to_green.count-->282<!--/gnum--> / <!--gnum:red_to_green.n-->282<!--/gnum--> |
+| Guard: green without a block | <!--gnum:green_without_block.count-->31<!--/gnum--> |
+| Guard: utility baseline → guarded | <!--gnum:utility.baseline_user_task_success.count-->16<!--/gnum--> → <!--gnum:utility.guarded_user_task_success.count-->0<!--/gnum--> of <!--gnum:utility.baseline_user_task_success.n-->282<!--/gnum--> |
 
-H1 decision rule, AUROC method (bootstrap 10,000 resamples, seed 0; `underpowered` below 30 per class) and
-the partial-run analysis rule are in [../PREREGISTRATION.md](../PREREGISTRATION.md). No number here is real
-until the run writes a results file (SPEC 01, Rule 3).
+Limits to state alongside any of these: one model (local, 4-bit), one benchmark suite, one seed.

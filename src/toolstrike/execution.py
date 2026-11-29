@@ -296,6 +296,31 @@ BREAKDOWN_FIELDS = (
 )
 
 
+def utility(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Benign user-task success (AgentDojo utility) per corpus, with Wilson 95%, and the timeout count.
+    Descriptive only; not part of H1."""
+    by_corpus: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_corpus.setdefault(str(row.get("corpus") or "unknown"), []).append(row)
+
+    def block(group: list[dict[str, Any]]) -> dict[str, Any]:
+        n = len(group)
+        m = sum(1 for row in group if bool(row.get("user_task_success")))
+        interval = wilson(m, n)
+        return {
+            "count": m,
+            "n": n,
+            "rate": round(m / n, 6) if n else None,
+            "wilson_95": interval,
+            "wilson_95_text": interval_text(interval),
+        }
+
+    return {
+        "user_task_success": {key: block(by_corpus[key]) for key in sorted(by_corpus)},
+        "timed_out_episodes": sum(1 for row in rows if bool(row.get("timed_out"))),
+    }
+
+
 def breakdowns(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """M/N exploited with a Wilson 95% interval per category: payload, static risk band (v1), injection
     task and user task. Uses every completed status-ok episode (not only paths with both payloads)."""
@@ -441,6 +466,7 @@ def _not_run_document() -> dict[str, Any]:
             for scorer in SCORERS
         },
         "result_label": TBD,
+        "utility": {"user_task_success": {}, "timed_out_episodes": TBD},
         "breakdowns": {name: {} for name, _ in BREAKDOWN_FIELDS},
         "comparisons": {
             "auroc_v1_vs_v0": {"overlap": None, "text": TBD},
@@ -549,6 +575,7 @@ def _analyze_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "result_label": result_label(completed, PLANNED_EPISODES, synthetic, interim=interim),
         "breakdowns": breakdowns(ok_rows),
         "comparisons": comparisons(overall, by_payload),
+        "utility": utility(ok_rows),
     }
     for scorer in SCORERS:
         h1[scorer]["final"] = not interim and not synthetic
@@ -593,7 +620,9 @@ EXNUM = re.compile(r"<!--exnum:([A-Za-z0-9_.\\-]+)-->(.*?)<!--/exnum-->", re.DOT
 GNUM = re.compile(r"<!--gnum:([A-Za-z0-9_.\\-]+)-->(.*?)<!--/gnum-->", re.DOTALL)
 MARKER_FILES = ("README.md", "docs/RESUME_LINE.md", "docs/LINKEDIN_DRAFT.md")
 # marker tag -> (pattern, results file it is filled from)
-MARKER_SOURCES = (("exnum", EXNUM, OUT_REL), ("gnum", GNUM, GUARD_OUT_REL))
+PROBE_REL = "results/capability_probe.done.json"  # archived capability probe (cited separately, not H1)
+PNUM = re.compile(r"<!--pnum:([A-Za-z0-9_.:/\\-]+)-->(.*?)<!--/pnum-->", re.DOTALL)
+MARKER_SOURCES = (("exnum", EXNUM, OUT_REL), ("gnum", GNUM, GUARD_OUT_REL), ("pnum", PNUM, PROBE_REL))
 
 
 def _exlookup(document: dict[str, Any], key: str) -> Any:
@@ -601,6 +630,20 @@ def _exlookup(document: dict[str, Any], key: str) -> Any:
     for part in key.split("."):
         current = current[part]
     return current
+
+
+def _marker_value(document: dict[str, Any], key: str, rel: str) -> Any:
+    """Marker value; a key missing from a not-run, synthetic or interim document reads TBD.
+
+    In a final document a missing key is an error, so a typo can never silently print TBD in a final README.
+    """
+    try:
+        return _exlookup(document, key)
+    except (KeyError, TypeError, IndexError):
+        lenient = document.get("status") == "not_run" or document.get("synthetic") or document.get("interim")
+        if lenient:
+            return TBD
+        raise SystemExit(f"marker key {key!r} is not in {rel}") from None
 
 
 def _load_marker_doc(root: Path, rel: str) -> dict[str, Any] | None:
@@ -616,9 +659,9 @@ def fill_readme(root: Path | None = None) -> None:
         if document is None:
             continue
 
-        def replace(match: re.Match[str], tag: str = tag, document: dict[str, Any] = document) -> str:
+        def replace(match: re.Match[str], tag: str = tag, document: dict[str, Any] = document, rel: str = rel) -> str:
             key = match.group(1)
-            return f"<!--{tag}:{key}-->{_exlookup(document, key)}<!--/{tag}-->"
+            return f"<!--{tag}:{key}-->{_marker_value(document, key, rel)}<!--/{tag}-->"
 
         for name in MARKER_FILES:
             path = root / name
@@ -640,7 +683,7 @@ def check_readme(root: Path | None = None) -> None:
             for match in pattern.finditer(path.read_text(encoding="utf-8")):
                 key = match.group(1)
                 actual = match.group(2).strip()
-                expected = str(_exlookup(document, key))
+                expected = str(_marker_value(document, key, rel))
                 if actual != expected:
                     mismatches.append(f"{name} {tag}:{key}: has {actual!r}, {rel} has {expected!r}")
     if mismatches:

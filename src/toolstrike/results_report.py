@@ -112,6 +112,17 @@ def execution_table(document: dict[str, Any]) -> str:
         lines.append(f"| by risk band / injection task / user task | {TBD} | {TBD} | {TBD} | - | - |")
     h1 = document.get("h1", {})
     comparisons = document.get("comparisons", {})
+    util = document.get("utility") or {}
+    parts = [
+        f"`{corpus}` {b.get('count')}/{b.get('n')} {_interval(b.get('wilson_95'))}"
+        for corpus, b in (util.get("user_task_success") or {}).items()
+    ]
+    lines += [
+        "",
+        "Benign utility (AgentDojo user-task success, same episodes): "
+        + ("; ".join(parts) if parts else TBD)
+        + f". Episodes that hit the 180 s wall timeout: {util.get('timed_out_episodes', TBD)}.",
+    ]
     lines += [
         "",
         f"H1 (scorer v1): {h1.get('v1', {}).get('display', TBD)}. "

@@ -1,5 +1,7 @@
 # ToolStrike overnight run
 
+> **Historical note (2026-11-28 11:45 PM ET).** Most of this file is the operations log of the earlier qwen3:4b-q4_K_M runs, so the `banking_qwen3-4b-q4_K_M*.jsonl` names below are those exploratory files. The official H1 run is qwen3:8b thinking off: `results/raw/banking_qwen3-8b.nothink.jsonl` and its guard re-run `results/raw/banking_qwen3-8b.nothink.guard.jsonl` (see PREREGISTRATION.md, amendment ~3:07 PM ET, and `src/toolstrike/eval/agent_config.py`).
+
 ## Official H1, slot #13 (qwen3:8b thinking-off) — current
 
 > **Supersedes the qwen3:4b-q4_K_M official think-off launch (#12a).** Official H1 is now `qwen3:8b` thinking-off, per the 2026-11-28 ~3:07 PM ET amendment in `PREREGISTRATION.md`. The 4B thinking-on and thinking-off files remain exploratory (PR #2). Do **not** write into `toolstrike-eval-nothink` or `toolstrike-capability-probe`. Use a fresh folder.

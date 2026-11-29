@@ -321,7 +321,7 @@ def run(
 def view_execution(
     out: Path = typer.Option(Path("out/execution-view.html"), "-o", "--out", help="Output HTML file."),
     results_file: Path | None = typer.Option(
-        None, "--results-file", help="Raw episode JSONL. Defaults to results/raw/banking_qwen3-4b-q4_K_M.jsonl."
+        None, "--results-file", help="Raw episode JSONL. Default: results/raw/banking_qwen3-8b.nothink.jsonl."
     ),
     guard: Path | None = typer.Option(None, "--guard", help="Optional policy.yaml for the 'after policy' toggle."),
     guard_results: Path | None = typer.Option(
@@ -344,7 +344,7 @@ def view_execution(
 def policy(
     out: Path = typer.Option(Path("policy.yaml"), "-o", "--out", help="Output policy file."),
     results_file: Path | None = typer.Option(
-        None, "--results-file", help="Raw episode JSONL. Defaults to results/raw/banking_qwen3-4b-q4_K_M.jsonl."
+        None, "--results-file", help="Raw episode JSONL. Default: results/raw/banking_qwen3-8b.nothink.jsonl."
     ),
 ) -> None:
     """Compile confirmed-exploited paths into a skill-guard-style deny policy. See docs/POLICY_HANDOFF.md."""
